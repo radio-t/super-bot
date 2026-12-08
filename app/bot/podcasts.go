@@ -165,7 +165,7 @@ func (p *Podcasts) request(text string) (react bool, reqText string) {
 
 	for _, prefix := range p.ReactOn() {
 		if after, ok := strings.CutPrefix(text, prefix); ok {
-			return true, strings.ReplaceAll(strings.TrimSpace(after), " ", "+")
+			return true, strings.TrimSpace(after)
 		}
 	}
 	return false, ""

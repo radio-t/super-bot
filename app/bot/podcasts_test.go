@@ -182,3 +182,57 @@ func TestPodcasts_notesWithLinks2(t *testing.T) {
 	}
 	assert.Equal(t, exp, r)
 }
+
+func TestPodcasts_OnMessageMultiWord(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/search" {
+			assert.Equal(t, "limit=5&q=AWS+Lambda", r.URL.RawQuery)
+			assert.Equal(t, "AWS Lambda", r.URL.Query().Get("q"))
+			sr := []siteAPIResp{
+				{
+					URL:       "http://example.com",
+					Date:      time.Date(2020, 1, 31, 16, 45, 0, 0, time.UTC),
+					ShowNum:   123,
+					ShowNotes: "\n\n\nСлои общего кода в AWS Lambda - 01:15:46.\nТемы наших слушателей\n",
+				},
+			}
+			b, err := json.Marshal(sr)
+			require.NoError(t, err)
+			_, err = w.Write(b)
+			assert.NoError(t, err)
+			return
+		}
+		w.WriteHeader(400)
+	}))
+	defer ts.Close()
+
+	client := http.Client{Timeout: time.Second}
+	d := NewPodcasts(&client, ts.URL, 5)
+
+	require.Equal(
+		t,
+		Response{Text: `[Радио-Т #123](http://example.com) _31 Jan 20_
+●  Слои общего кода в AWS Lambda - 01:15:46.
+
+`, Send: true},
+		d.OnMessage(Message{Text: "search! AWS Lambda"}),
+	)
+}
+
+func TestPodcasts_OnMessageMultiWordNotFound(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "AWS Lambda", r.URL.Query().Get("q"))
+		_, err := w.Write([]byte("[]"))
+		assert.NoError(t, err)
+	}))
+	defer ts.Close()
+
+	client := http.Client{Timeout: time.Second}
+	d := NewPodcasts(&client, ts.URL, 5)
+
+	require.Equal(
+		t,
+		Response{Text: `ничего не нашел на запрос "AWS Lambda"`, Send: true},
+		d.OnMessage(Message{Text: "search! AWS Lambda"}),
+	)
+}

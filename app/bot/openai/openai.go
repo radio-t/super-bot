@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -29,17 +30,15 @@ type jevClient interface {
 
 // Params contains parameters for OpenAI bot
 type Params struct {
-	AuthToken string
-	// https://platform.openai.com/docs/api-reference/chat/create#chat/create-max_tokens
-	MaxTokensResponse int // hard limit for the number of tokens in the response
-	// the OpenAI has a limit for the number of tokens in the request + response (4097)
+	AuthToken          string
+	MaxTokensResponse  int // hard limit for the response tokens, reasoning tokens included for reasoning models
 	MaxTokensRequest   int // max request length in tokens
 	MaxSymbolsRequest  int // fallback: Max request length in symbols, if tokenizer was failed
 	Prompt             string
 	EnableAutoResponse bool
 	HistorySize        int
 	Model              string
-	ReasoningEffort    string // reasoning_effort for reasoning models (minimal, low, medium, high); empty means API default
+	ReasoningEffort    string // reasoning_effort for reasoning models, values depend on the model; empty means API default
 	// Jev decides whether to reply automatically; nil disables unsolicited replies.
 	Jev jevClient
 }
@@ -59,6 +58,10 @@ type OpenAI struct {
 }
 
 const cooldownDuration = 5 * time.Minute
+
+// errEmptyResponse reports a completion with no text: autoReplyPrompt asks for one when there is
+// nothing useful to say, and a reasoning model returns one when reasoning used the whole token limit
+var errEmptyResponse = errors.New("empty response")
 
 // NewOpenAI makes a bot for ChatGPT
 func NewOpenAI(params Params, httpClient *http.Client, superUser bot.SuperUser) *OpenAI {
@@ -104,11 +107,12 @@ func (o *OpenAI) autoReply(msg bot.Message) bot.Response {
 		return bot.Response{}
 	}
 	response, err := o.chatGPTRequestWithHistory(snapshot, autoReplyPrompt)
-	if err != nil {
-		log.Printf("[WARN] failed to make context request to ChatGPT error=%v", err)
+	if errors.Is(err, errEmptyResponse) {
+		log.Printf("[DEBUG] no auto reply, %v", err)
 		return bot.Response{}
 	}
-	if strings.TrimSpace(response) == "" {
+	if err != nil {
+		log.Printf("[WARN] failed to make context request to ChatGPT error=%v", err)
 		return bot.Response{}
 	}
 	o.autoLimits.mark(o.nowFn())
@@ -223,10 +227,7 @@ func (o *OpenAI) Help() string {
 }
 
 func (o *OpenAI) chatGPTRequest(request, userPrompt, sysPrompt string) (response string, err error) {
-	// reduce the request size with tokenizer and fallback to default reducer if it fails
-	// the API supports 4097 tokens ~16000 characters (<=4 per token) for request + result together
-	// the response is limited to 1000 tokens and OpenAI always reserved it for the result
-	// so the max length of the request should be 3000 tokens or ~12000 characters
+	// reduce the request to MaxTokensRequest tokens, or MaxSymbolsRequest bytes if the tokenizer fails
 	reduceRequest := func(text string) (result string) {
 		// defaultReducer is a fallback if tokenizer fails
 		defaultReducer := func(text string) (result string) {
@@ -317,8 +318,12 @@ func (o *OpenAI) chatGPTRequestInternal(messages []openai.ChatCompletionMessage)
 	if len(resp.Choices) == 0 {
 		return "", fmt.Errorf("no choices in response")
 	}
+	choice := resp.Choices[0]
+	if strings.TrimSpace(choice.Message.Content) == "" {
+		return "", fmt.Errorf("%w, model: %s, finish_reason: %s", errEmptyResponse, o.params.Model, choice.FinishReason)
+	}
 
-	return resp.Choices[0].Message.Content, nil
+	return choice.Message.Content, nil
 }
 
 // Summary returns summary of the text

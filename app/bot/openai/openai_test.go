@@ -702,6 +702,43 @@ func TestOpenAI_chatGPTRequestInternal_APIError(t *testing.T) {
 	require.Equal(t, 1, len(calls))
 }
 
+func TestOpenAI_chatGPTRequestInternal_EmptyContent(t *testing.T) {
+	// regression: empty content was sent as a reply, started the cooldown and was cached as a summary
+	tbl := []struct {
+		name    string
+		content string
+		reason  ai.FinishReason
+	}{
+		{name: "empty with length", content: "", reason: ai.FinishReasonLength},
+		{name: "whitespace with stop", content: " \n\t", reason: ai.FinishReasonStop},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			su := &bmocks.SuperUser{IsSuperFunc: func(string) bool { return false }}
+			o := NewOpenAI(getDefaultTestingConfig(), &http.Client{Timeout: 10 * time.Second}, su)
+			o.client = &mocks.OpenAIClient{
+				CreateChatCompletionFunc: func(context.Context, ai.ChatCompletionRequest) (ai.ChatCompletionResponse, error) {
+					return ai.ChatCompletionResponse{Choices: []ai.ChatCompletionChoice{
+						{Message: ai.ChatCompletionMessage{Content: tt.content}, FinishReason: tt.reason}}}, nil
+				},
+			}
+
+			_, err := o.chatGPTRequestInternal([]ai.ChatCompletionMessage{{Role: ai.ChatMessageRoleUser, Content: "q"}})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "empty response")
+			assert.Contains(t, err.Error(), "finish_reason: "+string(tt.reason))
+
+			resp := o.OnMessage(bot.Message{ID: 1, ChatID: -100, Sent: o.nowFn(), Text: "chat! question",
+				From: bot.User{ID: 8, Username: "asker"}})
+			assert.Equal(t, bot.Response{}, resp)
+			assert.True(t, o.lastDT.IsZero())
+
+			_, err = o.Summary("some article text")
+			require.Error(t, err)
+		})
+	}
+}
+
 func TestOpenAI_OnMessage_APIError_LogsNoChatContent(t *testing.T) {
 	var logs strings.Builder
 	defer log.SetOutput(log.Writer())

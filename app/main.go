@@ -62,7 +62,7 @@ var opts struct {
 
 	OpenAI struct {
 		Model             string `long:"model" env:"MODEL" default:"gpt-6-luna" description:"OpenAI model"`
-		ReasoningEffort   string `long:"reasoning-effort" env:"REASONING_EFFORT" default:"" description:"OpenAI reasoning_effort for reasoning models (minimal, low, medium, high)"`
+		ReasoningEffort   string `long:"reasoning-effort" env:"REASONING_EFFORT" default:"" description:"OpenAI reasoning_effort for reasoning models, values depend on the model (gpt-6-luna: none, low, medium, high, xhigh, max)"`
 		AuthToken         string `long:"token" env:"AUTH_TOKEN" description:"OpenAI auth token"`
 		MaxTokensResponse int    `long:"max-tokens" env:"MAX_TOKENS" default:"3000" description:"OpenAI response token limit, includes reasoning tokens for reasoning models"`
 		MaxTokensRequest  int    `long:"max-tokens-request" env:"MAX_TOKENS_REQUEST" default:"3000" description:"OpenAI max tokens in request"`

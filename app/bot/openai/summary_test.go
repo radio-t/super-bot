@@ -2,6 +2,9 @@ package openai
 
 import (
 	"fmt"
+	"os"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -526,4 +529,56 @@ func TestSummarizer_BackupRoundTrip(t *testing.T) {
 	got, err := restored.Get("https://example.com", func() (summaryItem, error) { return summaryItem{}, nil })
 	require.NoError(t, err)
 	assert.Equal(t, item, got)
+}
+
+func TestLoadBackup_SkipsEmptySummaries(t *testing.T) {
+	// regression: restoring an empty summary suppressed retries for that link until cache expiry
+	t.Chdir(t.TempDir())
+	data := `{"Summaries":{"empty":{"Title":"title","Content":""},"full":{"Title":"title","Content":"content"}}}`
+	require.NoError(t, os.WriteFile("cache_openai.json", []byte(data), 0o600))
+	o := lcw.NewOpts[summaryItem]()
+	cache, err := lcw.NewExpirableCache(o.MaxKeys(10))
+	require.NoError(t, err)
+
+	require.NoError(t, loadBackup(cache))
+	assert.ElementsMatch(t, []string{"full"}, cache.Keys())
+}
+
+func TestSaveBackup_Concurrent(t *testing.T) {
+	t.Chdir(t.TempDir())
+	o := lcw.NewOpts[summaryItem]()
+	cache, err := lcw.NewExpirableCache(o.MaxKeys(100))
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Go(func() {
+			key := fmt.Sprintf("link-%d", i)
+			_, _ = cache.Get(key, func() (summaryItem, error) {
+				return summaryItem{Title: key, Content: strings.Repeat("summary text ", 200)}, nil
+			})
+			assert.NoError(t, saveBackup(cache))
+		})
+	}
+	wg.Wait()
+
+	restored, err := lcw.NewExpirableCache(o.MaxKeys(100))
+	require.NoError(t, err)
+	require.NoError(t, loadBackup(restored))
+	assert.Len(t, restored.Keys(), 20)
+}
+
+func TestSummarizer_Summary_NoTitle(t *testing.T) {
+	// regression: a page without a title rendered as nothing and stayed cached for 12 hours
+	uc := &mocks.UKeeperClient{GetFunc: func(string) (title, content string, err error) { return "", "Content CBA", nil }}
+	os := &mocks.OpenAISummary{SummaryFunc: func(string) (string, error) { return "Summary ABC", nil }}
+	o := lcw.NewOpts[summaryItem]()
+	cache, err := lcw.NewExpirableCache(o.MaxKeys(10), o.TTL(time.Hour))
+	require.NoError(t, err)
+	s := Summarizer{openAISummary: os, uKeeper: uc, cache: cache}
+
+	summary, err := s.Summary("https://radio-t.com/p/1")
+	require.NoError(t, err)
+	assert.Equal(t, "<b>https://radio-t.com/p/1</b>\n\nSummary ABC", summary)
+	require.Len(t, os.SummaryCalls(), 1)
+	assert.Equal(t, " - Content CBA", os.SummaryCalls()[0].Text)
 }

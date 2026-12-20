@@ -92,7 +92,7 @@ func TestRedactedOpts(t *testing.T) {
 func TestJevFlags(t *testing.T) {
 	for _, mode := range []string{"defaults", "environment", "flags", "removed probability"} {
 		t.Run(mode, func(t *testing.T) {
-			for _, key := range []string{"JEV_KEY", "JEV_MODEL", "JEV_TIMEOUT", "OPENAI_HISTORY_SIZE", "GO_FLAGS_COMPLETION"} {
+			for _, key := range []string{"JEV_KEY", "JEV_MODEL", "JEV_TIMEOUT", "OPENAI_HISTORY_SIZE", "OPENAI_MODEL", "OPENAI_MAX_TOKENS", "GO_FLAGS_COMPLETION"} {
 				t.Setenv(key, "")
 				require.NoError(t, os.Unsetenv(key))
 			}
@@ -120,6 +120,8 @@ func TestJevFlags(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, 10, parsed.OpenAI.HistorySize)
 			if mode == "defaults" {
+				assert.Equal(t, "gpt-6-luna", parsed.OpenAI.Model)
+				assert.Equal(t, 3000, parsed.OpenAI.MaxTokensResponse)
 				assert.Empty(t, parsed.Jev.Key)
 				assert.Equal(t, "jev-1.13.0", parsed.Jev.Model)
 				assert.Equal(t, 2*time.Second, parsed.Jev.Timeout)

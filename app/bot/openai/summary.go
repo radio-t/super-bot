@@ -151,7 +151,7 @@ func (s Summarizer) GetSummariesByRemarkLink(remarkLink string) (messages []stri
 			if err != nil {
 				log.Printf("[WARN] can't get summary for %s: %v", link, err)
 				withLock(func() {
-					messages[taskNum] += fmt.Sprintf("\n\nError: <pre>%v</pre>", err)
+					messages[taskNum] += "\n\nError: can't get summary"
 				})
 				return
 			}

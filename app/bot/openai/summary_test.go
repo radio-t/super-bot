@@ -532,7 +532,7 @@ func TestSummarizer_BackupRoundTrip(t *testing.T) {
 }
 
 func TestLoadBackup_SkipsEmptySummaries(t *testing.T) {
-	// regression: backups written before the saveBackup fix hold only empty summaries
+	// regression: restoring an empty summary suppressed retries for that link until cache expiry
 	t.Chdir(t.TempDir())
 	data := `{"Summaries":{"empty":{"Title":"title","Content":""},"full":{"Title":"title","Content":"content"}}}`
 	require.NoError(t, os.WriteFile("cache_openai.json", []byte(data), 0o600))

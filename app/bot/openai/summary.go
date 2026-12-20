@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -218,8 +219,62 @@ func (s summaryItem) render() string {
 	}
 
 	title := tbapi.EscapeText(tbapi.ModeHTML, s.Title)
-	content := tbapi.EscapeText(tbapi.ModeHTML, s.Content)
+	content := markdownToTelegramHTML(s.Content)
 	return fmt.Sprintf("<b>%s</b>\n\n%s", title, content)
+}
+
+var (
+	mdCodeSpanRe    = regexp.MustCompile("`([^`\n]+)`")
+	mdBoldRe        = regexp.MustCompile(`\*\*([^\s*](?:[^*\n]*?[^\s*])?)\*\*`)
+	mdHeadingRe     = regexp.MustCompile(`^#{1,6}\s+(.+?)(?:\s+#+)?\s*$`)
+	mdBulletRe      = regexp.MustCompile(`^(\s*)[-*+]\s+`)
+	mdPlaceholderRe = regexp.MustCompile("\x00(\\d+)\x00")
+)
+
+// markdownToTelegramHTML converts the markdown subset the summary model writes
+// (bold, headings, bullet lists and inline code) into telegram HTML.
+// the text is escaped first, so the only tags in the result are the ones added here,
+// and markers without a pair stay as literal text
+func markdownToTelegramHTML(text string) string {
+	text = strings.ReplaceAll(text, "\x00", "") // NUL delimits code span placeholders
+	text = tbapi.EscapeText(tbapi.ModeHTML, text)
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = markdownLineToTelegramHTML(line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// markdownLineToTelegramHTML converts one escaped line. inline code spans are swapped
+// for placeholders first, so markers inside them are not converted and no tag lands inside <code>
+func markdownLineToTelegramHTML(line string) string {
+	var codeSpans []string
+	line = mdCodeSpanRe.ReplaceAllStringFunc(line, func(m string) string {
+		codeSpans = append(codeSpans, "<code>"+m[1:len(m)-1]+"</code>")
+		return "\x00" + strconv.Itoa(len(codeSpans)-1) + "\x00"
+	})
+
+	if m := mdHeadingRe.FindStringSubmatch(line); m != nil {
+		line = boldHTML(mdBoldRe.ReplaceAllString(m[1], "$1"))
+	} else {
+		line = mdBulletRe.ReplaceAllString(line, "${1}• ")
+		line = mdBoldRe.ReplaceAllStringFunc(line, func(m string) string { return boldHTML(m[2 : len(m)-2]) })
+	}
+
+	return mdPlaceholderRe.ReplaceAllStringFunc(line, func(m string) string {
+		idx, err := strconv.Atoi(m[1 : len(m)-1])
+		if err != nil || idx >= len(codeSpans) {
+			return ""
+		}
+		return codeSpans[idx]
+	})
+}
+
+// boldHTML wraps text in <b>, closing the tag around code span placeholders,
+// because telegram does not allow code entities inside other entities
+func boldHTML(text string) string {
+	text = mdPlaceholderRe.ReplaceAllString(text, "</b>$0<b>")
+	return strings.ReplaceAll("<b>"+text+"</b>", "<b></b>", "")
 }
 
 func (s summaryItem) isEmpty() bool {

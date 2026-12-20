@@ -430,3 +430,57 @@ func TestSummaryItem_Render(t *testing.T) {
 		})
 	}
 }
+
+func TestSummaryItem_RenderMarkdown(t *testing.T) {
+	// model output in the shape the bot posted as raw markdown
+	content := "Loop Engineering строит автономные циклы, которые создают изменения, измеряют результат и исправляют ошибки.\n\n" +
+		"- **Ограничивайте поток:** при переполненной очереди PR или избытке конфликтов приостанавливайте цикл.\n" +
+		"- **Разделяйте ответственность:** закрепляйте за каждым циклом конкретные выходные данные.\n" +
+		"- **Назначайте одну цель:** у каждого цикла должна быть одна ясная измеримая задача."
+	expected := "<b>Principles of Loop Engineering</b>\n\n" +
+		"Loop Engineering строит автономные циклы, которые создают изменения, измеряют результат и исправляют ошибки.\n\n" +
+		"• <b>Ограничивайте поток:</b> при переполненной очереди PR или избытке конфликтов приостанавливайте цикл.\n" +
+		"• <b>Разделяйте ответственность:</b> закрепляйте за каждым циклом конкретные выходные данные.\n" +
+		"• <b>Назначайте одну цель:</b> у каждого цикла должна быть одна ясная измеримая задача."
+
+	si := summaryItem{Title: "Principles of Loop Engineering", Content: content}
+	assert.Equal(t, expected, si.render())
+}
+
+func TestMarkdownToTelegramHTML(t *testing.T) {
+	tbl := []struct {
+		name     string
+		in       string
+		expected string
+	}{
+		{"plain text", "Content CBA", "Content CBA"},
+		{"bold", "a **bold** b", "a <b>bold</b> b"},
+		{"two bolds on a line", "**a** and **b**", "<b>a</b> and <b>b</b>"},
+		{"dash, star and plus bullets", "- one\n* two\n+ three", "• one\n• two\n• three"},
+		{"nested bullet keeps indent", "- one\n  - two", "• one\n  • two"},
+		{"heading", "## Итоги", "<b>Итоги</b>"},
+		{"heading with bold inside", "### **Итоги** недели ###", "<b>Итоги недели</b>"},
+		{"hash without space is not a heading", "#golang news", "#golang news"},
+		{"inline code", "run `go test`", "run <code>go test</code>"},
+		{"bold markers inside code stay literal", "use `**x**` here", "use <code>**x**</code> here"},
+		{"code inside bold splits the bold", "**call `f()` now**", "<b>call </b><code>f()</code><b> now</b>"},
+		{"bold made of code only", "**`f()`**", "<code>f()</code>"},
+		{"heading with code", "## Use `go test`", "<b>Use </b><code>go test</code>"},
+		{"unpaired bold in heading stays", "## Python ** operator", "<b>Python ** operator</b>"},
+		{"html is escaped", "<script>alert(1)</script> & co", "&lt;script&gt;alert(1)&lt;/script&gt; &amp; co"},
+		{"html inside bold is escaped", "**<i>x</i>**", "<b>&lt;i&gt;x&lt;/i&gt;</b>"},
+		{"html inside code is escaped", "`<b>`", "<code>&lt;b&gt;</code>"},
+		{"unpaired bold stays literal", "a **b c", "a **b c"},
+		{"bold does not cross lines", "**a\nb**", "**a\nb**"},
+		{"spaced markers are not bold", "2 ** 3 ** 4", "2 ** 3 ** 4"},
+		{"single stars and underscores stay", "a * b * c, snake_case_name", "a * b * c, snake_case_name"},
+		{"unpaired backtick stays", "a ` b", "a ` b"},
+		{"nul bytes are dropped", "a\x000\x00b", "a0b"},
+	}
+
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, markdownToTelegramHTML(tt.in))
+		})
+	}
+}

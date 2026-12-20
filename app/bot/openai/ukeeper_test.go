@@ -47,3 +47,15 @@ func TestUKeeperClient_Get(t *testing.T) {
 		})
 	}
 }
+
+func TestUKeeperClient_GetTransportErrorHidesToken(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	ts.Close()
+
+	uk := UKeeperClient{API: ts.URL, Token: "token123", Client: ts.Client()}
+	_, _, err := uk.Get("http://radio-t.com")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "can't get summary for http://radio-t.com")
+	assert.NotContains(t, err.Error(), "token123")
+	assert.NotContains(t, err.Error(), ts.URL)
+}

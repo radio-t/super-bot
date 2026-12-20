@@ -2,8 +2,10 @@ package openai
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -20,6 +22,11 @@ func (u UKeeperClient) Get(link string) (title, content string, err error) {
 	rl := fmt.Sprintf("%s?token=%s&url=%s", u.API, u.Token, link)
 	resp, err := u.Client.Get(rl)
 	if err != nil {
+		// url.Error carries the request url with the token, keep only the cause
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
 		return "", "", fmt.Errorf("can't get summary for %s: %w", link, err)
 	}
 	defer resp.Body.Close() // nolint

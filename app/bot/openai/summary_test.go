@@ -484,3 +484,46 @@ func TestMarkdownToTelegramHTML(t *testing.T) {
 		})
 	}
 }
+
+func TestSummarizer_GetSummariesByRemarkLink_SummaryErrorNotPosted(t *testing.T) {
+	uk := &mocks.UKeeperClient{
+		GetFunc: func(link string) (title, content string, err error) {
+			return "", "", fmt.Errorf("can't get summary for %s: dial tcp: secret details", link)
+		},
+	}
+	rc := &mocks.RemarkClient{
+		GetTopCommentsFunc: func(remarkLink string) (comments []string, links []string, err error) {
+			c := genTestRemarkComment("User1", "some message blah <a href=\"https://example.user1.com\">Link</a>", 2)
+			return []string{c.render()}, []string{c.getLink()}, nil
+		},
+	}
+
+	o := lcw.NewOpts[summaryItem]()
+	cache, err := lcw.NewExpirableCache(o.MaxKeys(10), o.TTL(time.Hour))
+	require.NoError(t, err)
+	s := Summarizer{openAISummary: &mocks.OpenAISummary{}, remark: rc, uKeeper: uk, cache: cache, threads: 1}
+
+	summaries, err := s.GetSummariesByRemarkLink("https://radio-t.com/p/2023/04/04/prep-853/")
+	require.NoError(t, err)
+	require.Len(t, summaries, 1)
+	assert.Equal(t, "[1/1] <b>+2</b> от <b>User1</b>\n<i>some message blah <a href=\"https://example.user1.com\">Link</a></i>\n\nError: can't get summary", summaries[0])
+}
+
+func TestSummarizer_BackupRoundTrip(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	o := lcw.NewOpts[summaryItem]()
+	cache, err := lcw.NewExpirableCache(o.MaxKeys(10), o.TTL(time.Hour))
+	require.NoError(t, err)
+	item := summaryItem{Title: "Title ABC", Content: "Content CBA"}
+	_, err = cache.Get("https://example.com", func() (summaryItem, error) { return item, nil })
+	require.NoError(t, err)
+	require.NoError(t, saveBackup(cache))
+
+	restored, err := lcw.NewExpirableCache(o.MaxKeys(10), o.TTL(time.Hour))
+	require.NoError(t, err)
+	require.NoError(t, loadBackup(restored))
+	got, err := restored.Get("https://example.com", func() (summaryItem, error) { return summaryItem{}, nil })
+	require.NoError(t, err)
+	assert.Equal(t, item, got)
+}

@@ -508,3 +508,22 @@ func TestSummarizer_GetSummariesByRemarkLink_SummaryErrorNotPosted(t *testing.T)
 	require.Len(t, summaries, 1)
 	assert.Equal(t, "[1/1] <b>+2</b> от <b>User1</b>\n<i>some message blah <a href=\"https://example.user1.com\">Link</a></i>\n\nError: can't get summary", summaries[0])
 }
+
+func TestSummarizer_BackupRoundTrip(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	o := lcw.NewOpts[summaryItem]()
+	cache, err := lcw.NewExpirableCache(o.MaxKeys(10), o.TTL(time.Hour))
+	require.NoError(t, err)
+	item := summaryItem{Title: "Title ABC", Content: "Content CBA"}
+	_, err = cache.Get("https://example.com", func() (summaryItem, error) { return item, nil })
+	require.NoError(t, err)
+	require.NoError(t, saveBackup(cache))
+
+	restored, err := lcw.NewExpirableCache(o.MaxKeys(10), o.TTL(time.Hour))
+	require.NoError(t, err)
+	require.NoError(t, loadBackup(restored))
+	got, err := restored.Get("https://example.com", func() (summaryItem, error) { return summaryItem{}, nil })
+	require.NoError(t, err)
+	assert.Equal(t, item, got)
+}

@@ -323,7 +323,7 @@ func saveBackup(cache lcw.LoadingCache[summaryItem]) error {
 			return summaryItem{}, nil
 		})
 
-		if v.isEmpty() {
+		if !v.isEmpty() {
 			lc.Summaries[k] = v
 		}
 	}

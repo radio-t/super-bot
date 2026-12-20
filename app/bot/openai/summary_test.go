@@ -566,3 +566,19 @@ func TestSaveBackup_Concurrent(t *testing.T) {
 	require.NoError(t, loadBackup(restored))
 	assert.Len(t, restored.Keys(), 20)
 }
+
+func TestSummarizer_Summary_NoTitle(t *testing.T) {
+	// regression: a page without a title rendered as nothing and stayed cached for 12 hours
+	uc := &mocks.UKeeperClient{GetFunc: func(string) (title, content string, err error) { return "", "Content CBA", nil }}
+	os := &mocks.OpenAISummary{SummaryFunc: func(string) (string, error) { return "Summary ABC", nil }}
+	o := lcw.NewOpts[summaryItem]()
+	cache, err := lcw.NewExpirableCache(o.MaxKeys(10), o.TTL(time.Hour))
+	require.NoError(t, err)
+	s := Summarizer{openAISummary: os, uKeeper: uc, cache: cache}
+
+	summary, err := s.Summary("https://radio-t.com/p/1")
+	require.NoError(t, err)
+	assert.Equal(t, "<b>https://radio-t.com/p/1</b>\n\nSummary ABC", summary)
+	require.Len(t, os.SummaryCalls(), 1)
+	assert.Equal(t, " - Content CBA", os.SummaryCalls()[0].Text)
+}

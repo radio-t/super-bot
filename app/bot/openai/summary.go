@@ -199,6 +199,9 @@ func (s Summarizer) summaryInternal(link string) (item summaryItem, err error) {
 		return summaryItem{}, fmt.Errorf("can't get summary for %s: %w", link, err)
 	}
 
+	if title == "" {
+		title = link // an item without a title renders as nothing
+	}
 	result := summaryItem{
 		Title:   title,
 		Content: res,

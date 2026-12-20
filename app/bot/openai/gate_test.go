@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"os"
@@ -296,6 +297,9 @@ func TestOpenAI_AutoReply_LimitsWithBotReply(t *testing.T) {
 func TestOpenAI_AutoReply_NoOutput(t *testing.T) {
 	for _, failed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("error_%t", failed), func(t *testing.T) {
+			var logs strings.Builder
+			defer log.SetOutput(log.Writer())
+			log.SetOutput(&logs)
 			o, gate, client := newGateTestBot()
 			client.CreateChatCompletionFunc = func(context.Context, ai.ChatCompletionRequest) (ai.ChatCompletionResponse, error) {
 				if failed {
@@ -309,6 +313,7 @@ func TestOpenAI_AutoReply_NoOutput(t *testing.T) {
 			assert.Len(t, gate.AskCalls(), 2)
 			assert.Len(t, client.CreateChatCompletionCalls(), 2)
 			assert.True(t, o.lastDT.IsZero())
+			assert.Equal(t, failed, strings.Contains(logs.String(), "[WARN] failed to make context request"))
 		})
 	}
 }

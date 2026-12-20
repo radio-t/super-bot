@@ -2,6 +2,9 @@ package openai
 
 import (
 	"fmt"
+	"os"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -526,4 +529,40 @@ func TestSummarizer_BackupRoundTrip(t *testing.T) {
 	got, err := restored.Get("https://example.com", func() (summaryItem, error) { return summaryItem{}, nil })
 	require.NoError(t, err)
 	assert.Equal(t, item, got)
+}
+
+func TestLoadBackup_SkipsEmptySummaries(t *testing.T) {
+	// regression: backups written before the saveBackup fix hold only empty summaries
+	t.Chdir(t.TempDir())
+	data := `{"Summaries":{"empty":{"Title":"title","Content":""},"full":{"Title":"title","Content":"content"}}}`
+	require.NoError(t, os.WriteFile("cache_openai.json", []byte(data), 0o600))
+	o := lcw.NewOpts[summaryItem]()
+	cache, err := lcw.NewExpirableCache(o.MaxKeys(10))
+	require.NoError(t, err)
+
+	require.NoError(t, loadBackup(cache))
+	assert.ElementsMatch(t, []string{"full"}, cache.Keys())
+}
+
+func TestSaveBackup_Concurrent(t *testing.T) {
+	t.Chdir(t.TempDir())
+	o := lcw.NewOpts[summaryItem]()
+	cache, err := lcw.NewExpirableCache(o.MaxKeys(100))
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Go(func() {
+			key := fmt.Sprintf("link-%d", i)
+			_, _ = cache.Get(key, func() (summaryItem, error) {
+				return summaryItem{Title: key, Content: strings.Repeat("summary text ", 200)}, nil
+			})
+			assert.NoError(t, saveBackup(cache))
+		})
+	}
+	wg.Wait()
+
+	restored, err := lcw.NewExpirableCache(o.MaxKeys(100))
+	require.NoError(t, err)
+	require.NoError(t, loadBackup(restored))
+	assert.Len(t, restored.Keys(), 20)
 }

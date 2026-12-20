@@ -299,14 +299,18 @@ func loadBackup(cache lcw.LoadingCache[summaryItem]) error {
 		return fmt.Errorf("can't unmarshal cache file, %v", err)
 	}
 
-	for k := range lc.Summaries {
-		_, _ = cache.Get(k, func() (summaryItem, error) {
-			return lc.Summaries[k], nil
-		})
+	for k, v := range lc.Summaries {
+		if v.isEmpty() {
+			continue
+		}
+		_, _ = cache.Get(k, func() (summaryItem, error) { return v, nil })
 	}
 
 	return nil
 }
+
+// backupLock serializes saveBackup calls from concurrent summarizer goroutines, which share one file
+var backupLock sync.Mutex
 
 // saveBackup saves cache to local file in debug mode
 func saveBackup(cache lcw.LoadingCache[summaryItem]) error {
@@ -318,12 +322,11 @@ func saveBackup(cache lcw.LoadingCache[summaryItem]) error {
 		Summaries: make(map[string]summaryItem),
 	}
 
+	backupLock.Lock()
+	defer backupLock.Unlock()
 	for _, k := range cache.Keys() {
-		v, _ := cache.Get(k, func() (summaryItem, error) {
-			return summaryItem{}, nil
-		})
-
-		if !v.isEmpty() {
+		// peek, not get: a key that expired after Keys would be reloaded as an empty summary
+		if v, ok := cache.Peek(k); ok && !v.isEmpty() {
 			lc.Summaries[k] = v
 		}
 	}

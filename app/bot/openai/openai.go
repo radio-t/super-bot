@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -58,6 +59,10 @@ type OpenAI struct {
 
 const cooldownDuration = 5 * time.Minute
 
+// errEmptyResponse reports a completion with no text: autoReplyPrompt asks for one when there is
+// nothing useful to say, and a reasoning model returns one when reasoning used the whole token limit
+var errEmptyResponse = errors.New("empty response")
+
 // NewOpenAI makes a bot for ChatGPT
 func NewOpenAI(params Params, httpClient *http.Client, superUser bot.SuperUser) *OpenAI {
 	log.Printf("[INFO] OpenAI bot with github.com/sashabaranov/go-openai, Prompt=%s, max=%d. Auto response is %v",
@@ -102,11 +107,12 @@ func (o *OpenAI) autoReply(msg bot.Message) bot.Response {
 		return bot.Response{}
 	}
 	response, err := o.chatGPTRequestWithHistory(snapshot, autoReplyPrompt)
-	if err != nil {
-		log.Printf("[WARN] failed to make context request to ChatGPT error=%v", err)
+	if errors.Is(err, errEmptyResponse) {
+		log.Printf("[DEBUG] no auto reply, %v", err)
 		return bot.Response{}
 	}
-	if strings.TrimSpace(response) == "" {
+	if err != nil {
+		log.Printf("[WARN] failed to make context request to ChatGPT error=%v", err)
 		return bot.Response{}
 	}
 	o.autoLimits.mark(o.nowFn())
@@ -221,7 +227,7 @@ func (o *OpenAI) Help() string {
 }
 
 func (o *OpenAI) chatGPTRequest(request, userPrompt, sysPrompt string) (response string, err error) {
-	// reduce the request to MaxTokensRequest tokens, or MaxSymbolsRequest characters if the tokenizer fails
+	// reduce the request to MaxTokensRequest tokens, or MaxSymbolsRequest bytes if the tokenizer fails
 	reduceRequest := func(text string) (result string) {
 		// defaultReducer is a fallback if tokenizer fails
 		defaultReducer := func(text string) (result string) {
@@ -312,10 +318,9 @@ func (o *OpenAI) chatGPTRequestInternal(messages []openai.ChatCompletionMessage)
 	if len(resp.Choices) == 0 {
 		return "", fmt.Errorf("no choices in response")
 	}
-	// a reasoning model can spend the whole token limit on reasoning and return no text
 	choice := resp.Choices[0]
 	if strings.TrimSpace(choice.Message.Content) == "" {
-		return "", fmt.Errorf("empty response, model: %s, finish_reason: %s", o.params.Model, choice.FinishReason)
+		return "", fmt.Errorf("%w, model: %s, finish_reason: %s", errEmptyResponse, o.params.Model, choice.FinishReason)
 	}
 
 	return choice.Message.Content, nil

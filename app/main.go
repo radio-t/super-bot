@@ -61,10 +61,10 @@ var opts struct {
 	} `group:"spam-filter" namespace:"spam-filter" env-namespace:"SPAM_FILTER"`
 
 	OpenAI struct {
-		Model             string `long:"model" env:"MODEL" default:"gpt-4o-mini" description:"OpenAI model"`
+		Model             string `long:"model" env:"MODEL" default:"gpt-6-luna" description:"OpenAI model"`
 		ReasoningEffort   string `long:"reasoning-effort" env:"REASONING_EFFORT" default:"" description:"OpenAI reasoning_effort for reasoning models (minimal, low, medium, high)"`
 		AuthToken         string `long:"token" env:"AUTH_TOKEN" description:"OpenAI auth token"`
-		MaxTokensResponse int    `long:"max-tokens" env:"MAX_TOKENS" default:"1000" description:"OpenAI max_tokens in response"`
+		MaxTokensResponse int    `long:"max-tokens" env:"MAX_TOKENS" default:"3000" description:"OpenAI response token limit, includes reasoning tokens for reasoning models"`
 		MaxTokensRequest  int    `long:"max-tokens-request" env:"MAX_TOKENS_REQUEST" default:"3000" description:"OpenAI max tokens in request"`
 		MaxSymbolsRequest int    `long:"max-symbols-request" env:"MAX_SYMBOLS_REQUEST" default:"12000" description:"OpenAI max symbols in request for fallback logic"`
 		Prompt            string `long:"prompt" env:"PROMPT" default:"" description:"OpenAI prompt"`

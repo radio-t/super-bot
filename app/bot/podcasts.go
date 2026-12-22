@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Podcasts search bot, returns search result via site-api see https://radio-t.com/api-docs/
@@ -57,17 +58,7 @@ func (p *Podcasts) OnMessage(msg Message) (response Response) {
 		return Response{}
 	}
 
-	// quoted, because site-api splits a plain query on spaces, dots and dashes and matches any part of it
-	queries := []string{`"` + reqText + `"`}
-	if words := strings.Fields(reqText); len(words) > 1 {
-		// site-api searches in html, where a link inside the phrase breaks it, so the words are tried separately
-		for i, w := range words {
-			words[i] = `"` + strings.Trim(w, `.,:;!?"«»()`) + `"`
-		}
-		queries = append(queries, strings.Join(words, " "))
-	}
-
-	for _, query := range queries {
+	for _, query := range p.queries(reqText) {
 		sr, err := p.search(query)
 		if err != nil {
 			log.Printf("[WARN] podcasts search failed, %v", err)
@@ -78,6 +69,25 @@ func (p *Podcasts) OnMessage(msg Message) (response Response) {
 		}
 	}
 	return Response{Text: fmt.Sprintf("ничего не нашел на запрос %q", reqText), Send: true}
+}
+
+// queries makes site-api searches for the text: the whole phrase, then all of its words in any place.
+// words are quoted, otherwise site-api matches any one of them. the second search is needed because
+// site-api looks in html, where a link inside the phrase breaks it.
+func (p *Podcasts) queries(text string) []string {
+	text = strings.ReplaceAll(text, "&", "&amp;")
+	res := []string{`"` + text + `"`}
+
+	var words []string
+	for _, w := range strings.FieldsFunc(text, func(r rune) bool { return unicode.IsSpace(r) || r == '.' || r == '-' }) {
+		if w = strings.Trim(w, `,:!?…"'«»“”‘’()`); w != "" {
+			words = append(words, `"`+w+`"`)
+		}
+	}
+	if q := strings.Join(words, " "); q != "" && q != res[0] {
+		res = append(res, q)
+	}
+	return res
 }
 
 // search returns the latest episodes matching the query
@@ -121,7 +131,8 @@ func (p *Podcasts) makeBotResponse(sr []siteAPIResp, reqText string) string {
 		nlsStr := ""
 		for _, nl := range nls {
 
-			if strings.Contains(strings.ToLower(nl.text), strings.ToLower(reqText)) {
+			noteText := strings.Join(strings.Fields(nl.text), " ") // notes may have double and non-breaking spaces
+			if strings.Contains(strings.ToLower(noteText), strings.ToLower(reqText)) {
 				nlsStr += "●  " + makeRepLine(nl) + "\n"
 				continue
 			}
@@ -180,7 +191,7 @@ func (p *Podcasts) request(text string) (react bool, reqText string) {
 
 	for _, prefix := range p.ReactOn() {
 		if after, ok := strings.CutPrefix(text, prefix); ok {
-			return true, strings.TrimSpace(after)
+			return true, strings.Join(strings.Fields(after), " ")
 		}
 	}
 	return false, ""

@@ -57,7 +57,11 @@ func (p *Podcasts) OnMessage(msg Message) (response Response) {
 		return Response{}
 	}
 
-	reqURL := fmt.Sprintf("%s/search?limit=%d&q=%s", p.siteAPI, p.maxResults, url.QueryEscape(reqText))
+	query := reqText
+	if strings.Contains(query, " ") {
+		query = `"` + query + `"` // site-api matches any single word unless the phrase is quoted
+	}
+	reqURL := fmt.Sprintf("%s/search?limit=%d&q=%s", p.siteAPI, p.maxResults, url.QueryEscape(query))
 	req, err := http.NewRequest("GET", reqURL, http.NoBody)
 	if err != nil {
 		log.Printf("[WARN] failed to make request %s, error=%v", reqURL, err)
@@ -96,10 +100,6 @@ func (p *Podcasts) makeBotResponse(sr []siteAPIResp, reqText string) string {
 		return nl.text
 	}
 
-	if len(sr) == 0 {
-		return fmt.Sprintf("ничего не нашел на запрос %q", reqText)
-	}
-
 	var res strings.Builder
 	for _, s := range sr {
 		nls := p.notesWithLinks(s)
@@ -122,6 +122,10 @@ func (p *Podcasts) makeBotResponse(sr []siteAPIResp, reqText string) string {
 			res.WriteString(nlsStr)
 			res.WriteString("\n")
 		}
+	}
+
+	if res.Len() == 0 {
+		return fmt.Sprintf("ничего не нашел на запрос %q", reqText)
 	}
 	return res.String()
 }

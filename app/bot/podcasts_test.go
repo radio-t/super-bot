@@ -14,7 +14,7 @@ import (
 func TestPodcastBotReturnsOnlyTopicsWithSearchedNotes(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/search" {
-			assert.Equal(t, "limit=5&q=Lambda", r.URL.RawQuery)
+			assert.Equal(t, "limit=5&q=%22Lambda%22", r.URL.RawQuery)
 			sr := []siteAPIResp{
 				{URL: "http://example.com", ShowNotes: "Lambda"},
 				{URL: "http://example.com", ShowNotes: "xxx"},
@@ -43,7 +43,7 @@ func TestPodcasts_OnMessage(t *testing.T) {
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/search" {
-			assert.Equal(t, "limit=5&q=Lambda", r.URL.RawQuery)
+			assert.Equal(t, "limit=5&q=%22Lambda%22", r.URL.RawQuery)
 			sr := []siteAPIResp{
 				{
 					URL:       "http://example.com",
@@ -82,7 +82,7 @@ func TestPodcasts_OnMessage(t *testing.T) {
 func TestPodcasts_OnMessageWithLinks(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/search" {
-			assert.Equal(t, "limit=5&q=mongo", r.URL.RawQuery)
+			assert.Equal(t, "limit=5&q=%22mongo%22", r.URL.RawQuery)
 			sr := []siteAPIResp{
 				{
 					URL:       "http://example.com",
@@ -186,8 +186,8 @@ func TestPodcasts_notesWithLinks2(t *testing.T) {
 func TestPodcasts_OnMessageMultiWord(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/search" {
-			assert.Equal(t, "limit=5&q=AWS+Lambda", r.URL.RawQuery)
-			assert.Equal(t, "AWS Lambda", r.URL.Query().Get("q"))
+			assert.Equal(t, "limit=5&q=%22AWS+Lambda%22", r.URL.RawQuery)
+			assert.Equal(t, `"AWS Lambda"`, r.URL.Query().Get("q"))
 			sr := []siteAPIResp{
 				{
 					URL:       "http://example.com",
@@ -219,10 +219,49 @@ func TestPodcasts_OnMessageMultiWord(t *testing.T) {
 	)
 }
 
-func TestPodcasts_OnMessageMultiWordNotFound(t *testing.T) {
+func TestPodcasts_OnMessageLinkInsidePhrase(t *testing.T) {
+	var queries []string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "AWS Lambda", r.URL.Query().Get("q"))
-		_, err := w.Write([]byte("[]"))
+		queries = append(queries, r.URL.Query().Get("q"))
+		resp := "[]"
+		if len(queries) == 2 {
+			resp = `[{"url":"http://example.com","date":"2010-08-28T00:00:00Z","show_num":200,"show_notes":"TorrentReactor, недорого\n"}]`
+		}
+		_, err := w.Write([]byte(resp))
+		assert.NoError(t, err)
+	}))
+	defer ts.Close()
+
+	client := http.Client{Timeout: time.Second}
+	d := NewPodcasts(&client, ts.URL, 5)
+
+	require.Equal(
+		t,
+		Response{Text: "[Радио-Т #200](http://example.com) _28 Aug 10_\n●  TorrentReactor, недорого\n\n", Send: true},
+		d.OnMessage(Message{Text: "search! TorrentReactor, недорого"}),
+	)
+	assert.Equal(t, []string{`"TorrentReactor, недорого"`, `"TorrentReactor" "недорого"`}, queries)
+}
+
+func TestPodcasts_OnMessageEmptyQuery(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("unexpected request")
+	}))
+	defer ts.Close()
+
+	d := NewPodcasts(&http.Client{Timeout: time.Second}, ts.URL, 5)
+	assert.Equal(t, Response{}, d.OnMessage(Message{Text: "search! "}))
+}
+
+func TestPodcasts_OnMessageMultiWordNotFound(t *testing.T) {
+	var queries []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.Query().Get("q"))
+		resp := "[]"
+		if len(queries) == 2 {
+			resp = `[{"url":"http://example.com","show_num":1019,"show_notes":"AWS App Mesh\nALB сможет вызвать Lambda\n"}]`
+		}
+		_, err := w.Write([]byte(resp))
 		assert.NoError(t, err)
 	}))
 	defer ts.Close()
@@ -235,4 +274,65 @@ func TestPodcasts_OnMessageMultiWordNotFound(t *testing.T) {
 		Response{Text: `ничего не нашел на запрос "AWS Lambda"`, Send: true},
 		d.OnMessage(Message{Text: "search! AWS Lambda"}),
 	)
+	assert.Equal(t, []string{`"AWS Lambda"`, `"AWS" "Lambda"`}, queries)
+}
+
+func TestPodcasts_OnMessageNoMatchingNotes(t *testing.T) {
+	var queries []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.Query().Get("q"))
+		_, err := w.Write([]byte(`[{"url":"http://example.com","show_num":123,"show_notes":"Mongo в облаке - 01:15:46.\n"}]`))
+		assert.NoError(t, err)
+	}))
+	defer ts.Close()
+
+	client := http.Client{Timeout: time.Second}
+	d := NewPodcasts(&client, ts.URL, 5)
+
+	require.Equal(
+		t,
+		Response{Text: `ничего не нашел на запрос "gpt-5"`, Send: true},
+		d.OnMessage(Message{Text: "search! gpt-5"}),
+	)
+	assert.Equal(t, []string{`"gpt-5"`, `"gpt" "5"`}, queries)
+}
+
+func TestPodcasts_OnMessageExtraSpaces(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, `"Business Source License"`, r.URL.Query().Get("q"))
+		_, err := w.Write([]byte(`[{"url":"http://example.com","date":"2023-08-12T00:00:00Z","show_num":871,` +
+			`"show_notes":"перешел на  Business\u00a0Source License\n"}]`))
+		assert.NoError(t, err)
+	}))
+	defer ts.Close()
+
+	d := NewPodcasts(&http.Client{Timeout: time.Second}, ts.URL, 5)
+	resp := d.OnMessage(Message{Text: "search! Business  Source License "})
+	assert.True(t, resp.Send)
+	assert.Contains(t, resp.Text, "Радио-Т #871")
+}
+
+func TestPodcasts_queries(t *testing.T) {
+	tbl := []struct {
+		text string
+		res  []string
+	}{
+		{"lambda", []string{`"lambda"`}},
+		{"c++", []string{`"c++"`}},
+		{"AWS Lambda", []string{`"AWS Lambda"`, `"AWS" "Lambda"`}},
+		{"AT&T", []string{`"AT&amp;T"`}},
+		{"Groovy & Grails", []string{`"Groovy &amp; Grails"`, `"Groovy" "&amp;" "Grails"`}},
+		{"Яндекс.Навигатор", []string{`"Яндекс.Навигатор"`, `"Яндекс" "Навигатор"`}},
+		{"SMS-утечки", []string{`"SMS-утечки"`, `"SMS" "утечки"`}},
+		{"CloudFogger.", []string{`"CloudFogger."`, `"CloudFogger"`}},
+		{"кусок… кошмара", []string{`"кусок… кошмара"`, `"кусок" "кошмара"`}},
+		{"“AWS” (Lambda)", []string{`"“AWS” (Lambda)"`, `"AWS" "Lambda"`}},
+		{"...", []string{`"..."`}},
+	}
+
+	for _, tt := range tbl {
+		t.Run(tt.text, func(t *testing.T) {
+			assert.Equal(t, tt.res, (&Podcasts{}).queries(tt.text))
+		})
+	}
 }

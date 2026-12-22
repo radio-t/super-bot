@@ -219,9 +219,44 @@ func TestPodcasts_OnMessageMultiWord(t *testing.T) {
 	)
 }
 
-func TestPodcasts_OnMessageMultiWordNotFound(t *testing.T) {
+func TestPodcasts_OnMessageLinkInsidePhrase(t *testing.T) {
+	var queries []string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, `"AWS Lambda"`, r.URL.Query().Get("q"))
+		queries = append(queries, r.URL.Query().Get("q"))
+		resp := "[]"
+		if len(queries) == 2 {
+			resp = `[{"url":"http://example.com","date":"2010-08-28T00:00:00Z","show_num":200,"show_notes":"TorrentReactor, недорого\n"}]`
+		}
+		_, err := w.Write([]byte(resp))
+		assert.NoError(t, err)
+	}))
+	defer ts.Close()
+
+	client := http.Client{Timeout: time.Second}
+	d := NewPodcasts(&client, ts.URL, 5)
+
+	require.Equal(
+		t,
+		Response{Text: "[Радио-Т #200](http://example.com) _28 Aug 10_\n●  TorrentReactor, недорого\n\n", Send: true},
+		d.OnMessage(Message{Text: "search! TorrentReactor, недорого"}),
+	)
+	assert.Equal(t, []string{`"TorrentReactor, недорого"`, `"TorrentReactor" "недорого"`}, queries)
+}
+
+func TestPodcasts_OnMessageEmptyQuery(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("unexpected request")
+	}))
+	defer ts.Close()
+
+	d := NewPodcasts(&http.Client{Timeout: time.Second}, ts.URL, 5)
+	assert.Equal(t, Response{}, d.OnMessage(Message{Text: "search! "}))
+}
+
+func TestPodcasts_OnMessageMultiWordNotFound(t *testing.T) {
+	var queries []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.Query().Get("q"))
 		_, err := w.Write([]byte("[]"))
 		assert.NoError(t, err)
 	}))
@@ -235,11 +270,13 @@ func TestPodcasts_OnMessageMultiWordNotFound(t *testing.T) {
 		Response{Text: `ничего не нашел на запрос "AWS Lambda"`, Send: true},
 		d.OnMessage(Message{Text: "search! AWS Lambda"}),
 	)
+	assert.Equal(t, []string{`"AWS Lambda"`, `"AWS" "Lambda"`}, queries)
 }
 
 func TestPodcasts_OnMessageNoMatchingNotes(t *testing.T) {
+	var queries []string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, `"gpt-5"`, r.URL.Query().Get("q"))
+		queries = append(queries, r.URL.Query().Get("q"))
 		_, err := w.Write([]byte(`[{"url":"http://example.com","show_num":123,"show_notes":"Mongo в облаке - 01:15:46.\n"}]`))
 		assert.NoError(t, err)
 	}))
@@ -253,4 +290,5 @@ func TestPodcasts_OnMessageNoMatchingNotes(t *testing.T) {
 		Response{Text: `ничего не нашел на запрос "gpt-5"`, Send: true},
 		d.OnMessage(Message{Text: "search! gpt-5"}),
 	)
+	assert.Equal(t, []string{`"gpt-5"`}, queries)
 }

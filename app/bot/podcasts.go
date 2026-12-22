@@ -53,44 +53,59 @@ func (p *Podcasts) OnMessage(msg Message) (response Response) {
 	}()
 
 	ok, reqText := p.request(msg.Text)
-	if !ok {
+	if !ok || reqText == "" {
 		return Response{}
 	}
 
-	query := reqText
-	if query != "" {
-		query = `"` + query + `"` // unquoted, site-api splits it on spaces, dots and dashes and matches any part
+	// quoted, because site-api splits a plain query on spaces, dots and dashes and matches any part of it
+	queries := []string{`"` + reqText + `"`}
+	if words := strings.Fields(reqText); len(words) > 1 {
+		// site-api searches in html, where a link inside the phrase breaks it, so the words are tried separately
+		for i, w := range words {
+			words[i] = `"` + strings.Trim(w, `.,:;!?"«»()`) + `"`
+		}
+		queries = append(queries, strings.Join(words, " "))
 	}
+
+	for _, query := range queries {
+		sr, err := p.search(query)
+		if err != nil {
+			log.Printf("[WARN] podcasts search failed, %v", err)
+			return Response{}
+		}
+		if text := p.makeBotResponse(sr, reqText); text != "" {
+			return Response{Text: text, Send: true}
+		}
+	}
+	return Response{Text: fmt.Sprintf("ничего не нашел на запрос %q", reqText), Send: true}
+}
+
+// search returns the latest episodes matching the query
+func (p *Podcasts) search(query string) ([]siteAPIResp, error) {
 	reqURL := fmt.Sprintf("%s/search?limit=%d&q=%s", p.siteAPI, p.maxResults, url.QueryEscape(query))
 	req, err := http.NewRequest("GET", reqURL, http.NoBody)
 	if err != nil {
-		log.Printf("[WARN] failed to make request %s, error=%v", reqURL, err)
-		return Response{}
+		return nil, fmt.Errorf("failed to make request %s: %w", reqURL, err)
 	}
 
 	resp, err := p.client.Do(req)
 	if err != nil {
-		log.Printf("[WARN] failed to send request %s, error=%v", reqURL, err)
-		return Response{}
+		return nil, fmt.Errorf("failed to send request %s: %w", reqURL, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		log.Printf("[WARN] request %s returned %s", reqURL, resp.Status)
-		return Response{}
+		return nil, fmt.Errorf("request %s returned %s", reqURL, resp.Status)
 	}
 
 	sr := []siteAPIResp{}
 	if err := json.NewDecoder(resp.Body).Decode(&sr); err != nil {
-		log.Printf("[WARN] failed to parse response from %s, error=%v", reqURL, err)
-		return Response{}
+		return nil, fmt.Errorf("failed to parse response from %s: %w", reqURL, err)
 	}
-	return Response{
-		Text: p.makeBotResponse(sr, reqText),
-		Send: true,
-	}
+	return sr, nil
 }
 
+// makeBotResponse lists the notes containing reqText, empty if there are none
 func (p *Podcasts) makeBotResponse(sr []siteAPIResp, reqText string) string {
 
 	makeRepLine := func(nl noteWithLink) string {
@@ -122,10 +137,6 @@ func (p *Podcasts) makeBotResponse(sr []siteAPIResp, reqText string) string {
 			res.WriteString(nlsStr)
 			res.WriteString("\n")
 		}
-	}
-
-	if res.Len() == 0 {
-		return fmt.Sprintf("ничего не нашел на запрос %q", reqText)
 	}
 	return res.String()
 }

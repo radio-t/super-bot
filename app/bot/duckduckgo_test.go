@@ -38,6 +38,8 @@ func TestDuck_request(t *testing.T) {
 		{"blah", false, ""},
 		{"?? something", true, "something"},
 		{"ddg! something", true, "something"},
+		{"ddg! two words", true, "two+words"},
+		{"ddg! C# & C++", true, "C%23+%26+C%2B%2B"},
 	}
 
 	d := &Duck{}

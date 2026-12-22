@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/url"
 	"strings"
 )
 
@@ -82,7 +83,7 @@ func (d *Duck) request(text string) (react bool, reqText string) {
 
 	for _, prefix := range d.ReactOn() {
 		if after, ok := strings.CutPrefix(text, prefix); ok {
-			return true, strings.ReplaceAll(strings.TrimSpace(after), " ", "+")
+			return true, url.QueryEscape(strings.TrimSpace(after))
 		}
 	}
 	return false, ""

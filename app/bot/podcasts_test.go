@@ -133,7 +133,7 @@ func TestPodcasts_OnMessageFailed(t *testing.T) {
 	client := http.Client{Timeout: time.Second}
 	d := NewPodcasts(&client, ts.URL, 5)
 
-	require.Equal(t, Response{}, d.OnMessage(Message{Text: "/search something"}))
+	require.Equal(t, Response{}, d.OnMessage(Message{Text: "search! something"}))
 }
 
 func TestPodcasts_notesWithLinks(t *testing.T) {

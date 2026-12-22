@@ -14,7 +14,7 @@ import (
 func TestPodcastBotReturnsOnlyTopicsWithSearchedNotes(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/search" {
-			assert.Equal(t, "limit=5&q=Lambda", r.URL.RawQuery)
+			assert.Equal(t, "limit=5&q=%22Lambda%22", r.URL.RawQuery)
 			sr := []siteAPIResp{
 				{URL: "http://example.com", ShowNotes: "Lambda"},
 				{URL: "http://example.com", ShowNotes: "xxx"},
@@ -43,7 +43,7 @@ func TestPodcasts_OnMessage(t *testing.T) {
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/search" {
-			assert.Equal(t, "limit=5&q=Lambda", r.URL.RawQuery)
+			assert.Equal(t, "limit=5&q=%22Lambda%22", r.URL.RawQuery)
 			sr := []siteAPIResp{
 				{
 					URL:       "http://example.com",
@@ -82,7 +82,7 @@ func TestPodcasts_OnMessage(t *testing.T) {
 func TestPodcasts_OnMessageWithLinks(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/search" {
-			assert.Equal(t, "limit=5&q=mongo", r.URL.RawQuery)
+			assert.Equal(t, "limit=5&q=%22mongo%22", r.URL.RawQuery)
 			sr := []siteAPIResp{
 				{
 					URL:       "http://example.com",
@@ -239,7 +239,7 @@ func TestPodcasts_OnMessageMultiWordNotFound(t *testing.T) {
 
 func TestPodcasts_OnMessageNoMatchingNotes(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "containers", r.URL.Query().Get("q"))
+		assert.Equal(t, `"gpt-5"`, r.URL.Query().Get("q"))
 		_, err := w.Write([]byte(`[{"url":"http://example.com","show_num":123,"show_notes":"Mongo в облаке - 01:15:46.\n"}]`))
 		assert.NoError(t, err)
 	}))
@@ -250,7 +250,7 @@ func TestPodcasts_OnMessageNoMatchingNotes(t *testing.T) {
 
 	require.Equal(
 		t,
-		Response{Text: `ничего не нашел на запрос "containers"`, Send: true},
-		d.OnMessage(Message{Text: "search! containers"}),
+		Response{Text: `ничего не нашел на запрос "gpt-5"`, Send: true},
+		d.OnMessage(Message{Text: "search! gpt-5"}),
 	)
 }

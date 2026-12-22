@@ -58,8 +58,8 @@ func (p *Podcasts) OnMessage(msg Message) (response Response) {
 	}
 
 	query := reqText
-	if strings.Contains(query, " ") {
-		query = `"` + query + `"` // site-api matches any single word unless the phrase is quoted
+	if query != "" {
+		query = `"` + query + `"` // unquoted, site-api splits it on spaces, dots and dashes and matches any part
 	}
 	reqURL := fmt.Sprintf("%s/search?limit=%d&q=%s", p.siteAPI, p.maxResults, url.QueryEscape(query))
 	req, err := http.NewRequest("GET", reqURL, http.NoBody)

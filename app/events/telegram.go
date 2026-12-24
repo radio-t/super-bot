@@ -169,7 +169,8 @@ func (l *TelegramListener) Do(ctx context.Context) error {
 			}
 
 			// delete message if requested by bot
-			if resp.DeleteReplyTo && resp.ReplyTo != 0 {
+			// message ids are unique only within a chat, so the id is valid only for a message from the group
+			if resp.DeleteReplyTo && resp.ReplyTo != 0 && fromChat == l.chatID {
 				_, err := l.TbAPI.Request(tbapi.DeleteMessageConfig{ChatID: l.chatID, MessageID: resp.ReplyTo})
 				if err != nil {
 					log.Printf("[WARN] failed to delete message %d, %v", resp.ReplyTo, err)
@@ -212,7 +213,7 @@ func (l *TelegramListener) botActivityBan(resp bot.Response, msg bot.Message, fr
 		return false
 	}
 
-	if l.SuperUsers.IsSuper(resp.User.Username) {
+	if l.SuperUsers.IsSuper(msg.From.Username) {
 		return false
 	}
 
@@ -229,7 +230,7 @@ func (l *TelegramListener) botActivityBan(resp bot.Response, msg bot.Message, fr
 	// check for bot-activity ban for all users
 	if b := l.OverallBotActivityTerm.check(bot.User{}, bot.SenderChat{}, msg.Sent, fromChat); b.active {
 		if b.new {
-			if err := l.applyBan(msg, l.BotsActivityTerm.BanDuration, fromChat, fromID); err != nil {
+			if err := l.applyBan(msg, l.OverallBotActivityTerm.BanDuration, fromChat, fromID); err != nil {
 				log.Printf("[ERROR] can't ban on bot activity for all users, %v", err)
 			}
 		}

@@ -513,6 +513,70 @@ func TestTelegramListener_DoWithBotBan(t *testing.T) {
 	})
 }
 
+func TestTelegramListener_DoWithOverallBotActivityLimit(t *testing.T) {
+	setup := func(t *testing.T, from tbapi.User) *tbAPIMock {
+		mockAPI := &tbAPIMock{
+			GetChatFunc: func(config tbapi.ChatInfoConfig) (tbapi.Chat, error) {
+				return tbapi.Chat{ID: 123}, nil
+			},
+			SendFunc: func(c tbapi.Chattable) (tbapi.Message, error) {
+				return tbapi.Message{Text: c.(tbapi.MessageConfig).Text, From: &tbapi.User{UserName: "bot"}}, nil
+			},
+			RequestFunc: func(c tbapi.Chattable) (*tbapi.APIResponse, error) {
+				return &tbapi.APIResponse{Ok: true}, nil
+			},
+		}
+		bots := &bot.InterfaceMock{OnMessageFunc: func(msg bot.Message) bot.Response {
+			if msg.From.Username == "admin" {
+				return bot.Response{Send: true, Text: "banned", BanInterval: time.Hour, User: bot.User{Username: "target", ID: 7}}
+			}
+			return bot.Response{Send: true, Text: "bot's answer"}
+		}}
+		l := TelegramListener{
+			MsgLogger:              &msgLoggerMock{SaveFunc: func(msg *bot.Message) {}},
+			TbAPI:                  mockAPI,
+			Bots:                   bots,
+			SuperUsers:             SuperUser{"admin"},
+			Group:                  "gr",
+			AllActivityTerm:        Terminator{BanDuration: time.Hour, BanPenalty: 100, AllowedPeriod: time.Minute},
+			BotsActivityTerm:       Terminator{BanDuration: 15 * time.Minute, BanPenalty: 100, AllowedPeriod: time.Minute},
+			OverallBotActivityTerm: Terminator{BanDuration: 5 * time.Minute, BanPenalty: 1, AllowedPeriod: time.Minute},
+		}
+
+		updChan := make(chan tbapi.Update, 2)
+		for range 2 {
+			updChan <- tbapi.Update{Message: &tbapi.Message{
+				Chat: &tbapi.Chat{ID: 123}, Text: "text 123", From: &from, Date: int(time.Now().Unix()),
+			}}
+		}
+		close(updChan)
+		mockAPI.GetUpdatesChanFunc = func(config tbapi.UpdateConfig) tbapi.UpdatesChannel { return updChan }
+
+		require.EqualError(t, l.Do(t.Context()), "telegram update chan closed")
+		return mockAPI
+	}
+
+	t.Run("super user is exempt and the requested ban goes through", func(t *testing.T) {
+		mockAPI := setup(t, tbapi.User{UserName: "admin", ID: 1})
+		require.Len(t, mockAPI.SendCalls(), 2)
+		require.Len(t, mockAPI.RequestCalls(), 2)
+		for i := range 2 {
+			assert.Equal(t, "banned", mockAPI.SendCalls()[i].C.(tbapi.MessageConfig).Text)
+			assert.Equal(t, int64(7), mockAPI.RequestCalls()[i].C.(tbapi.RestrictChatMemberConfig).UserID)
+		}
+	})
+
+	t.Run("regular user is restricted for the overall limit duration", func(t *testing.T) {
+		mockAPI := setup(t, tbapi.User{UserName: "user", ID: 2})
+		require.Len(t, mockAPI.SendCalls(), 2)
+		assert.Equal(t, "@user _тебя слишком много, отдохни..._", mockAPI.SendCalls()[1].C.(tbapi.MessageConfig).Text)
+		require.Len(t, mockAPI.RequestCalls(), 1)
+		restrict := mockAPI.RequestCalls()[0].C.(tbapi.RestrictChatMemberConfig)
+		assert.Equal(t, int64(2), restrict.UserID)
+		assert.WithinDuration(t, time.Now().Add(5*time.Minute), time.Unix(restrict.UntilDate, 0), 30*time.Second)
+	})
+}
+
 func TestTelegramListener_DoPinMessages(t *testing.T) {
 	mockLogger := &msgLoggerMock{SaveFunc: func(msg *bot.Message) {}}
 
@@ -715,8 +779,19 @@ func TestTelegramListener_DoDeleteMessages(t *testing.T) {
 		},
 	}
 
+	otherChatMsg := tbapi.Update{
+		Message: &tbapi.Message{
+			MessageID: 654,
+			Chat:      &tbapi.Chat{ID: 777},
+			Text:      "text 123",
+			From:      &tbapi.User{UserName: "user", ID: 2},
+			Date:      int(time.Date(2020, 2, 11, 19, 35, 55, 9, time.UTC).Unix()),
+		},
+	}
+
 	updChan := make(chan tbapi.Update, 2)
 	updChan <- updMsg
+	updChan <- otherChatMsg
 	close(updChan)
 	mockAPI.GetUpdatesChanFunc = func(config tbapi.UpdateConfig) tbapi.UpdatesChannel { return updChan }
 
@@ -725,7 +800,6 @@ func TestTelegramListener_DoDeleteMessages(t *testing.T) {
 	require.Equal(t, 1, len(mockLogger.SaveCalls()))
 	assert.Equal(t, "text 123", mockLogger.SaveCalls()[0].Msg.Text)
 	assert.Equal(t, "user", mockLogger.SaveCalls()[0].Msg.From.Username)
-	// asking to delete the message produces DeleteMessageConfig call with the same message and channel IDs
 	require.Equal(t, 1, len(mockAPI.RequestCalls()))
 	assert.Equal(t, 321, mockAPI.RequestCalls()[0].C.(tbapi.DeleteMessageConfig).MessageID)
 	assert.Equal(t, int64(123), mockAPI.RequestCalls()[0].C.(tbapi.DeleteMessageConfig).ChatID)

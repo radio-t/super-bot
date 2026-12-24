@@ -169,7 +169,9 @@ func (b MultiBot) OnMessage(msg Message) (response Response) {
 				atomic.AddInt32(&unpin, 1)
 			}
 			if resp.ReplyTo > 0 {
+				mutex.Lock()
 				replyTo = resp.ReplyTo
+				mutex.Unlock()
 			}
 
 			// handle ban information
@@ -177,9 +179,9 @@ func (b MultiBot) OnMessage(msg Message) (response Response) {
 				mutex.Lock()
 				if resp.BanInterval > banInterval {
 					banInterval = resp.BanInterval
+					user = resp.User
+					channelID = resp.ChannelID
 				}
-				user = resp.User
-				channelID = resp.ChannelID
 				mutex.Unlock()
 			}
 

@@ -3,6 +3,7 @@ package bot
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -65,4 +66,47 @@ func TestMultiBotCombinesAllBotResponses(t *testing.T) {
 	require.Contains(t, parts, "b2 resp")
 	assert.Equal(t, 789, resp.ReplyTo)
 	assert.True(t, resp.DeleteReplyTo)
+}
+
+func TestMultiBotKeepsLongestBanOwnerAndSyncsReplyTo(t *testing.T) {
+	started := make(chan struct{})
+	longUser := User{ID: 1, Username: "alice"}
+	shortUser := User{ID: 2, Username: "bob"}
+
+	b1 := &InterfaceMock{
+		ReactOnFunc: func() []string { return []string{"cmd"} },
+		OnMessageFunc: func(m Message) Response {
+			close(started)
+			return Response{
+				Send:        true,
+				Text:        "long ban",
+				ReplyTo:     101,
+				BanInterval: time.Hour,
+				User:        longUser,
+				ChannelID:   10,
+			}
+		},
+	}
+	b2 := &InterfaceMock{
+		ReactOnFunc: func() []string { return []string{"cmd"} },
+		OnMessageFunc: func(m Message) Response {
+			<-started
+			time.Sleep(15 * time.Millisecond)
+			return Response{
+				Send:        true,
+				Text:        "short ban",
+				ReplyTo:     202,
+				BanInterval: time.Minute,
+				User:        shortUser,
+				ChannelID:   20,
+			}
+		},
+	}
+
+	resp := MultiBot{b1, b2}.OnMessage(Message{Text: "cmd"})
+	require.True(t, resp.Send)
+	assert.Equal(t, time.Hour, resp.BanInterval)
+	assert.Equal(t, longUser, resp.User)
+	assert.Equal(t, int64(10), resp.ChannelID)
+	assert.Contains(t, []int{101, 202}, resp.ReplyTo)
 }

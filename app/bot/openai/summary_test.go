@@ -377,6 +377,43 @@ func TestSummarizer_GetSummariesByRemarkLink(t *testing.T) {
 	assert.Equal(t, "https://radio-t.com/p/2023/04/04/prep-853/", rc.GetTopCommentsCalls()[0].RemarkLink)
 }
 
+func TestSummarizer_GetSummariesByRemarkLink_TopCommentsOnly(t *testing.T) {
+	uk := &mocks.UKeeperClient{
+		GetFunc: func(link string) (title, content string, err error) { return "Title", "Content " + link, nil },
+	}
+	rc := &mocks.RemarkClient{
+		GetTopCommentsFunc: func(string) (comments []string, links []string, err error) {
+			for i := 1; i <= 7; i++ {
+				comments = append(comments, fmt.Sprintf("comment %d", i))
+				links = append(links, fmt.Sprintf("https://example.com/%d", i))
+			}
+			return comments, links, nil
+		},
+	}
+	os := &mocks.OpenAISummary{
+		SummaryFunc: func(text string) (summary string, err error) { return "Summary: " + text, nil },
+	}
+
+	o := lcw.NewOpts[summaryItem]()
+	cache, err := lcw.NewExpirableCache(o.MaxKeys(10), o.TTL(time.Hour))
+	require.NoError(t, err)
+	s := Summarizer{openAISummary: os, remark: rc, uKeeper: uk, cache: cache, threads: 1}
+
+	summaries, err := s.GetSummariesByRemarkLink("https://radio-t.com/p/2023/04/04/prep-853/")
+	require.NoError(t, err)
+	require.Len(t, summaries, 5)
+	assert.Contains(t, summaries[0], "[1/7] comment 1")
+	assert.Contains(t, summaries[4], "[5/7] comment 5")
+
+	var fetched []string
+	for _, call := range uk.GetCalls() {
+		fetched = append(fetched, call.Link)
+	}
+	assert.ElementsMatch(t, []string{"https://example.com/1", "https://example.com/2", "https://example.com/3",
+		"https://example.com/4", "https://example.com/5"}, fetched)
+	assert.Len(t, os.SummaryCalls(), 5)
+}
+
 func TestSummarizer_Summary(t *testing.T) {
 	uc := &mocks.UKeeperClient{
 		GetFunc: func(link string) (title, content string, err error) {

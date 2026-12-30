@@ -54,7 +54,11 @@ func (m Middleware) Middleware(next http.RoundTripper) http.RoundTripper {
 		}
 
 		bodyLog := ""
-		if m.body && req.Body != nil {
+		if m.body && req.Body == http.NoBody { // not replaced, Retry and Repeater can't send another body without GetBody again
+			bodyLog = " body: "
+		}
+		// reading the body of a canceled request may block
+		if m.body && req.Body != nil && req.Body != http.NoBody && req.Context().Err() == nil {
 			body, e := io.ReadAll(req.Body)
 			if e == nil {
 				_ = req.Body.Close()
@@ -64,6 +68,11 @@ func (m Middleware) Middleware(next http.RoundTripper) http.RoundTripper {
 					bodyLog = bodyLog[:1024] + "..."
 				}
 				bodyLog = strings.ReplaceAll(bodyLog, "\n", " ")
+			} else { // the next round tripper gets what was read and the error, the original body may not return it again
+				req.Body = struct {
+					io.Reader
+					io.Closer
+				}{io.MultiReader(bytes.NewReader(body), errReader{e}), req.Body}
 			}
 		}
 		if bodyLog != "" {
@@ -71,7 +80,7 @@ func (m Middleware) Middleware(next http.RoundTripper) http.RoundTripper {
 		}
 		resp, err = next.RoundTrip(req)
 		logParts = append(logParts, fmt.Sprintf("time: %v", time.Since(st)))
-		m.Logf(strings.Join(logParts, " "))
+		m.Logf("%s", strings.Join(logParts, " ")) // not as the format, the url, headers and body can have "%"
 		if err != nil {
 			return resp, fmt.Errorf("logger: %w", err)
 		}
@@ -79,6 +88,11 @@ func (m Middleware) Middleware(next http.RoundTripper) http.RoundTripper {
 	}
 	return middleware.RoundTripperFunc(fn)
 }
+
+// errReader returns the error on every Read
+type errReader struct{ err error }
+
+func (r errReader) Read([]byte) (int, error) { return 0, r.err }
 
 // Prefix sets logging prefix for each line
 func Prefix(prefix string) func(m *Middleware) {
@@ -105,7 +119,7 @@ type Service interface {
 // Func type is an adapter to allow the use of ordinary functions as Service.
 type Func func(format string, args ...any)
 
-// Logf calls f(id)
+// Logf calls f(format, args...)
 func (f Func) Logf(format string, args ...any) { f(format, args...) }
 
 // Std logger sends to std default logger directly

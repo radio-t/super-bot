@@ -13,7 +13,7 @@ import (
 // RoundTripperHandler is a type for middleware handler
 type RoundTripperHandler func(http.RoundTripper) http.RoundTripper
 
-// RoundTripperFunc is a functional adapter for RoundTripperHandler
+// RoundTripperFunc is a functional adapter for http.RoundTripper
 type RoundTripperFunc func(*http.Request) (*http.Response, error)
 
 // RoundTrip adopts function to the type

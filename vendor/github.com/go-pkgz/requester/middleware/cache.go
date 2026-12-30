@@ -7,18 +7,47 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/go-pkgz/requester/middleware/internal/cachekey"
 )
 
 // CacheEntry represents a cached response with metadata
 type CacheEntry struct {
+	resp      *http.Response // without the body and the request
 	body      []byte
-	headers   http.Header
-	status    int
 	createdAt time.Time
+}
+
+// newCacheEntry keeps a copy of the response with the body, which is already read
+func newCacheEntry(resp *http.Response, body []byte) CacheEntry {
+	stored := copyResponse(resp)
+	stored.Body, stored.Request = nil, nil
+	return CacheEntry{resp: stored, body: body}
+}
+
+// response makes a response to the request from the stored one
+func (e CacheEntry) response(req *http.Request) *http.Response {
+	resp := copyResponse(e.resp)
+	resp.Body, resp.Request = io.NopCloser(bytes.NewReader(e.body)), req
+	if req.Method != http.MethodHead { // a HEAD response has the length without the body
+		resp.ContentLength = int64(len(e.body))
+	}
+	return resp
+}
+
+// copyResponse makes a copy, so a change of one response is not seen in another one
+func copyResponse(resp *http.Response) *http.Response {
+	res := *resp
+	res.Header, res.Trailer = resp.Header.Clone(), resp.Trailer.Clone()
+	res.TransferEncoding = slices.Clone(resp.TransferEncoding)
+	if resp.TLS != nil {
+		state := *resp.TLS
+		res.TLS = &state
+	}
+	return &res
 }
 
 // CacheMiddleware implements in-memory cache for HTTP responses with TTL-based eviction
@@ -31,130 +60,157 @@ type CacheMiddleware struct {
 	allowedCodes   []int
 	allowedMethods []string
 
-	cache map[string]CacheEntry
-	keys  []string // maintains insertion order
-	mu    sync.Mutex
+	local  *cacheStore // responses this chain got
+	shared *cacheStore // responses for all chains of the handler, Requester.Do makes a new chain for each call
+}
+
+// cacheKey identifies a response, transport is nil in the store of a single chain
+type cacheKey struct {
+	transport *http.Transport
+	hash      string
+}
+
+// cacheStore keeps up to the maximum number of entries. Expired entries are never returned, but can stay in memory
+// until the next get
+type cacheStore struct {
+	entries map[cacheKey]CacheEntry
+	keys    []cacheKey // maintains insertion order
+	mu      sync.Mutex
+}
+
+func newCacheStore() *cacheStore { return &cacheStore{entries: make(map[cacheKey]CacheEntry)} }
+
+// get removes the expired entries and returns the one of the key
+func (s *cacheStore) get(key cacheKey, ttl time.Duration) (entry CacheEntry, found bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for len(s.keys) > 0 && time.Since(s.entries[s.keys[0]].createdAt) >= ttl {
+		s.removeOldest()
+	}
+	entry, found = s.entries[key]
+	return entry, found
+}
+
+// put stores the entry as the newest one and removes the oldest ones above maxKeys
+func (s *cacheStore) put(key cacheKey, entry CacheEntry, maxKeys int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, found := s.entries[key]; found { // stored by a request that ran at the same time
+		s.keys = slices.DeleteFunc(s.keys, func(k cacheKey) bool { return k == key })
+	}
+	entry.createdAt = time.Now() // under the lock, so the keys are in the order of time
+	s.entries[key] = entry
+	s.keys = append(s.keys, key)
+	for len(s.keys) > max(maxKeys, 0) {
+		s.removeOldest()
+	}
+}
+
+func (s *cacheStore) removeOldest() {
+	delete(s.entries, s.keys[0])
+	s.keys = s.keys[1:]
 }
 
 // RoundTrip implements http.RoundTripper
 func (c *CacheMiddleware) RoundTrip(req *http.Request) (*http.Response, error) {
-	// check if method is allowed
-	methodAllowed := slices.Contains(c.allowedMethods, req.Method)
-	if !methodAllowed {
-		resp, err := c.next.RoundTrip(req)
-		if err != nil {
-			return resp, fmt.Errorf("cache: transport error: %w", err)
-		}
-		return resp, nil
+	if !slices.Contains(c.allowedMethods, req.Method) {
+		return c.send(req)
 	}
 
-	key := c.makeKey(req) // generate cache key based on request
-
-	c.mu.Lock()
-	// remove expired entries
-	for len(c.keys) > 0 {
-		oldestKey := c.keys[0]
-		if time.Since(c.cache[oldestKey].createdAt) < c.ttl {
-			break // stop once we find a non-expired entry
-		}
-		delete(c.cache, oldestKey)
-		c.keys = c.keys[1:]
+	bodyKey, cacheable, err := cachekey.ReadBody(req, c.includeBody)
+	if err != nil {
+		return nil, fmt.Errorf("cache: failed to read request body: %w", err)
 	}
-	// check cache
-	entry, found := c.cache[key]
-	c.mu.Unlock()
+	if !cacheable {
+		return c.send(req)
+	}
+
+	var selectedHeaders string
+	if len(c.headers) > 0 {
+		selectedHeaders = cachekey.Headers(req.Header, c.headerAllowed)
+	}
+	key := cacheKey{hash: hashRequest(req, bodyKey, selectedHeaders)}
+	entry, found := c.local.get(key, c.ttl)
+
+	// a middleware below the cache could add credentials. Share only over a direct transport,
+	// with all headers and either no body or a nonempty body in the key.
+	transport, direct := c.next.(*http.Transport)
+	shareable := direct && (req.Body == nil || req.Body == http.NoBody || bodyKey != "")
+	var sharedKey cacheKey
+	if !found && shareable {
+		allHeaders := cachekey.Headers(req.Header, nil)
+		sharedKey = cacheKey{transport: transport, hash: hashRequest(req, key.hash, allHeaders)}
+		entry, found = c.shared.get(sharedKey, c.ttl)
+	}
 
 	if found {
-		// cache hit - reconstruct response
-		return &http.Response{
-			Status:        fmt.Sprintf("%d %s", entry.status, http.StatusText(entry.status)),
-			StatusCode:    entry.status,
-			Header:        entry.headers.Clone(),
-			Body:          io.NopCloser(bytes.NewReader(entry.body)),
-			Request:       req,
-			Proto:         "HTTP/1.1",
-			ProtoMajor:    1,
-			ProtoMinor:    1,
-			ContentLength: int64(len(entry.body)),
-		}, nil
+		if req.Body != nil {
+			_ = req.Body.Close() // the transport does it for a request it sends
+		}
+		return entry.response(req), nil
 	}
 
 	// fetch fresh response
-	resp, err := c.next.RoundTrip(req)
+	resp, err := c.send(req)
 	if err != nil {
-		return resp, fmt.Errorf("cache: transport error: %w", err)
+		return resp, err
 	}
 
-	// check if response code is allowed for caching
-	if !c.shouldCache(resp.StatusCode) {
+	// a nil body is left to http.Client, which rejects one with a positive length except for HEAD
+	if !slices.Contains(c.allowedCodes, resp.StatusCode) || resp.Body == nil {
 		return resp, nil
 	}
 
 	// read and store response body
 	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
 	if err != nil {
 		return resp, fmt.Errorf("cache: failed to read response body: %w", err)
 	}
-	_ = resp.Body.Close()
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 
-	// store in cache
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	// evict oldest if maxKeys reached
-	if len(c.cache) >= c.maxKeys {
-		oldestKey := c.keys[0]
-		delete(c.cache, oldestKey)
-		c.keys = c.keys[1:]
+	entry = newCacheEntry(resp, body)
+	c.local.put(key, entry, c.maxKeys)
+	if shareable && !forOneClient(resp.Header) {
+		c.shared.put(sharedKey, entry, c.maxKeys)
 	}
-
-	// store new entry
-	c.cache[key] = CacheEntry{body: body, headers: resp.Header.Clone(), status: resp.StatusCode, createdAt: time.Now()}
-	c.keys = append(c.keys, key) // maintain order of keys for LRU eviction
-
 	return resp, nil
 }
 
-// makeKey generates a cache key based on the request details.
-// every part goes in as a length-prefixed field, so a value of one part can't be read as another one
-func (c *CacheMiddleware) makeKey(req *http.Request) string {
-	// req.Host overrides the URL host on the wire, responses from different virtual hosts must not share an entry
-	host := req.Host
-	if host == "" {
-		host = req.URL.Host
+// send passes the request on without the cache
+func (c *CacheMiddleware) send(req *http.Request) (*http.Response, error) {
+	resp, err := c.next.RoundTrip(req)
+	if err != nil {
+		return resp, fmt.Errorf("cache: transport error: %w", err)
 	}
+	return resp, nil
+}
 
-	body := ""
-	if c.includeBody && req.Body != nil {
-		if b, err := io.ReadAll(req.Body); err == nil {
-			body = string(b)
-			req.Body = io.NopCloser(bytes.NewReader(b))
+// forOneClient is true if the response sets a cookie or its Cache-Control has no-store or private
+func forOneClient(header http.Header) bool {
+	if len(header.Values("Set-Cookie")) > 0 {
+		return true
+	}
+	for _, directive := range strings.Split(strings.Join(header.Values("Cache-Control"), ","), ",") {
+		name, _, _ := strings.Cut(directive, "=") // private can have a list of headers
+		name = strings.TrimSpace(name)
+		if strings.EqualFold(name, "no-store") || strings.EqualFold(name, "private") {
+			return true
 		}
 	}
+	return false
+}
 
-	headersKey := ""
-	if len(c.headers) > 0 {
-		var headers []string
-		for _, h := range c.headers {
-			vals := req.Header.Values(h)
-			if len(vals) == 0 {
-				continue
-			}
-			var hb strings.Builder
-			fmt.Fprintf(&hb, "%d:%s", len(h), h)
-			for _, v := range vals {
-				fmt.Fprintf(&hb, "%d:%s", len(v), v)
-			}
-			// the whole record is length-prefixed too, a multi-valued header can't look like several headers
-			headers = append(headers, fmt.Sprintf("%d:%s", hb.Len(), hb.String()))
-		}
-		sort.Strings(headers)
-		headersKey = strings.Join(headers, "")
-	}
+func (c *CacheMiddleware) headerAllowed(name string) bool {
+	// a name set directly in the map can be in any case
+	return slices.ContainsFunc(c.headers, func(h string) bool { return strings.EqualFold(h, name) })
+}
 
+// hashRequest length-prefixes each field so a value can't be read as part of another field.
+func hashRequest(req *http.Request, extra, headers string) string {
+	plain, opaque := cachekey.URL(req.URL)
 	var sb strings.Builder
-	for _, part := range []string{req.Method, req.URL.String(), host, body, headersKey} {
+	for _, part := range []string{req.Method, plain, opaque, cachekey.Host(req), extra, headers} {
 		fmt.Fprintf(&sb, "%d:%s", len(part), part)
 	}
 
@@ -162,12 +218,14 @@ func (c *CacheMiddleware) makeKey(req *http.Request) string {
 	return fmt.Sprintf("%x", hash)
 }
 
-func (c *CacheMiddleware) shouldCache(code int) bool {
-	return slices.Contains(c.allowedCodes, code)
-}
-
-// Cache creates caching middleware with provided options
+// Cache creates caching middleware with provided options. Every client the middleware is used in keeps the responses
+// it receives. Requester.Do makes a new client for each call, so a response is also kept for the other clients if Cache is
+// the first middleware and sends over an *http.Transport. They get it for a request that is the same in every header and
+// goes over the same transport, unless the response sets a cookie or has no-store or private in its Cache-Control.
+// A request with a body needs CacheWithBody for that. The cache doesn't see which proxy the transport picks for a request, so use a
+// separate Cache for each route if the response depends on it.
 func Cache(opts ...CacheOption) RoundTripperHandler {
+	shared := newCacheStore()
 	return func(next http.RoundTripper) http.RoundTripper {
 		c := &CacheMiddleware{
 			next:           next,
@@ -175,8 +233,8 @@ func Cache(opts ...CacheOption) RoundTripperHandler {
 			maxKeys:        1000,
 			allowedCodes:   []int{200},
 			allowedMethods: []string{http.MethodGet},
-			cache:          make(map[string]CacheEntry),
-			keys:           make([]string, 0, 1000),
+			local:          newCacheStore(),
+			shared:         shared,
 		}
 
 		for _, opt := range opts {
@@ -197,14 +255,15 @@ func CacheTTL(ttl time.Duration) CacheOption {
 	}
 }
 
-// CacheSize sets maximum number of cached entries
+// CacheSize sets maximum number of cached entries, separately for the cache of each client and the one shared by all clients
 func CacheSize(size int) CacheOption {
 	return func(c *CacheMiddleware) {
 		c.maxKeys = size
 	}
 }
 
-// CacheWithBody includes request body in cache key
+// CacheWithBody includes request body in cache key. A request with a body, other than http.NoBody, bypasses the cache if
+// its ContentLength is positive and differs from the number of bytes read, or if nothing was read and GetBody is set
 func CacheWithBody(c *CacheMiddleware) {
 	c.includeBody = true
 }

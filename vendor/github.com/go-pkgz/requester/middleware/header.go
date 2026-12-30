@@ -47,6 +47,7 @@ func BasicAuth(user, passwd string) func(http.RoundTripper) http.RoundTripper {
 }
 
 // headerHandler makes the middleware setting a single header, secret ones only while the request is on its original host
+// or on one of its subdomains
 func headerHandler(key, value string, secret bool) func(http.RoundTripper) http.RoundTripper {
 	return func(next http.RoundTripper) http.RoundTripper {
 		fn := func(req *http.Request) (*http.Response, error) {

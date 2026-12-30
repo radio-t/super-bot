@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-
-	"github.com/sashabaranov/go-openai/jsonschema"
 )
 
 // Chat message role defined by the OpenAI API.
@@ -237,13 +235,16 @@ func (r *ChatCompletionResponseFormatJSONSchema) UnmarshalJSON(data []byte) erro
 	r.Name = raw.Name
 	r.Description = raw.Description
 	r.Strict = raw.Strict
+	r.Schema = nil
 	if len(raw.Schema) > 0 && string(raw.Schema) != "null" {
-		var d jsonschema.Definition
-		err := json.Unmarshal(raw.Schema, &d)
-		if err != nil {
+		// Keep the schema verbatim. Decoding into jsonschema.Definition silently
+		// drops any keyword it doesn't model (anyOf, title, $schema, ...), which
+		// corrupts the schema on round-trip. RawMessage still implements Marshaler.
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw.Schema, &obj); err != nil {
 			return err
 		}
-		r.Schema = &d
+		r.Schema = raw.Schema
 	}
 	return nil
 }
@@ -308,7 +309,7 @@ type ChatCompletionRequest struct {
 	// Store can be set to true to store the output of this completion request for use in distillations and evals.
 	// https://platform.openai.com/docs/api-reference/chat/create#chat-create-store
 	Store bool `json:"store,omitempty"`
-	// Controls effort on reasoning for reasoning models. It can be set to "low", "medium", or "high".
+	// Controls reasoning effort. Supported values depend on the model; see ReasoningEffort* constants.
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 	// Metadata to store with the completion.
 	Metadata map[string]string `json:"metadata,omitempty"`

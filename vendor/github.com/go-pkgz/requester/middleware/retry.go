@@ -34,8 +34,6 @@ const (
 // - If body buffering is enabled with RetryBufferBodies(true), bodies up to maxBufferSize are buffered
 //
 // Default configuration:
-//   - 3 attempts
-//   - Initial delay: 100ms
 //   - Max delay: 30s
 //   - Exponential backoff
 //   - 10% jitter
@@ -54,12 +52,12 @@ type RetryMiddleware struct {
 	maxBufferSize int64
 }
 
-// Retry creates retry middleware with provided options
+// Retry creates retry middleware with provided options, attempts below 1 are treated as 1
 func Retry(attempts int, initialDelay time.Duration, opts ...RetryOption) RoundTripperHandler {
 	return func(next http.RoundTripper) http.RoundTripper {
 		r := &RetryMiddleware{
 			next:          next,
-			attempts:      attempts,
+			attempts:      max(attempts, 1),
 			initialDelay:  initialDelay,
 			maxDelay:      30 * time.Second,
 			backoff:       BackoffExponential,
@@ -88,14 +86,14 @@ func (r *RetryMiddleware) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	// prepare body for retries if needed
 	if hasBody && req.GetBody == nil && r.attempts > 1 {
-		if r.bufferBodies {
+		if r.bufferBodies && req.Context().Err() == nil { // reading the body of a cancelled request may block
 			// try to buffer body for retries
 			if err := r.bufferRequestBody(req); err != nil {
 				// buffering failed or body too large
 				return nil, err
 			}
 		} else {
-			// buffering disabled - can't retry with body
+			// not buffered - can't retry with body
 			attempts = 1
 		}
 	}
@@ -105,6 +103,9 @@ func (r *RetryMiddleware) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	for attempt := 0; attempt < attempts; attempt++ {
 		if req.Context().Err() != nil {
+			if attempt == 0 && req.Body != nil {
+				_ = req.Body.Close() // a round tripper must close the body even if the request is not sent
+			}
 			return nil, fmt.Errorf("retry: context error: %w", req.Context().Err())
 		}
 
@@ -127,34 +128,45 @@ func (r *RetryMiddleware) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 
 		resp, err := r.next.RoundTrip(req)
-		if err != nil {
-			lastError = err
-			lastResponse = resp
-			continue
-		}
-
-		if !r.shouldRetry(resp) {
+		if err == nil && !r.shouldRetry(resp) {
 			return resp, nil
 		}
 
+		if err != nil {
+			lastError = err
+		}
 		lastResponse = resp
+		if attempt < attempts-1 {
+			r.discard(resp)
+		}
 	}
 
 	if lastError != nil {
+		r.discard(lastResponse) // http.Client ignores a response returned with an error
 		return lastResponse, fmt.Errorf("retry: transport error after %d attempts: %w", attempts, lastError)
 	}
 	return lastResponse, nil
+}
+
+// discard closes the body of a response the caller is not going to read, releasing its connection.
+// the body is not drained first: a read has no time bound and blocks the retry on a stalled upstream.
+func (r *RetryMiddleware) discard(resp *http.Response) {
+	if resp == nil || resp.Body == nil {
+		return
+	}
+	_ = resp.Body.Close()
 }
 
 // bufferRequestBody attempts to buffer the request body for retries
 // this consumes the original body - returns error if body is too large
 func (r *RetryMiddleware) bufferRequestBody(req *http.Request) error {
 	// read entire body (with limit for safety)
-	bodyBytes, err := io.ReadAll(io.LimitReader(req.Body, r.maxBufferSize+1))
+	limit := min(r.maxBufferSize, math.MaxInt64-1) // one more byte is read to detect a larger body
+	bodyBytes, err := io.ReadAll(io.LimitReader(req.Body, limit+1))
+	_ = req.Body.Close()
 	if err != nil {
 		return fmt.Errorf("retry: failed to read request body: %w", err)
 	}
-	_ = req.Body.Close()
 
 	// check if body exceeds limit
 	if int64(len(bodyBytes)) > r.maxBufferSize {
@@ -176,26 +188,24 @@ func (r *RetryMiddleware) calcDelay(attempt int) time.Duration {
 		return 0
 	}
 
-	var delay time.Duration
+	// computed in float64, as the exponential delay overflows time.Duration after some 40 attempts
+	var delay float64
 	switch r.backoff {
 	case BackoffConstant:
-		delay = r.initialDelay
+		delay = float64(r.initialDelay)
 	case BackoffLinear:
-		delay = r.initialDelay * time.Duration(attempt)
+		delay = float64(r.initialDelay) * float64(attempt)
 	case BackoffExponential:
-		delay = r.initialDelay * time.Duration(math.Pow(2, float64(attempt-1)))
+		delay = math.Ldexp(float64(r.initialDelay), attempt-1)
 	}
-
-	if delay > r.maxDelay {
-		delay = r.maxDelay
-	}
+	delay = min(delay, float64(r.maxDelay))
 
 	if r.jitterFactor > 0 {
-		jitter := float64(delay) * r.jitterFactor
-		delay = time.Duration(float64(delay) + rand.Float64()*jitter - jitter/2) //nolint:gosec // week randomness is acceptable
+		jitter := delay * r.jitterFactor
+		delay += rand.Float64()*jitter - jitter/2 //nolint:gosec // week randomness is acceptable
 	}
 
-	return delay
+	return time.Duration(delay)
 }
 
 func (r *RetryMiddleware) shouldRetry(resp *http.Response) bool {
@@ -204,7 +214,7 @@ func (r *RetryMiddleware) shouldRetry(resp *http.Response) bool {
 	}
 
 	if len(r.excludeCodes) > 0 {
-		return !slices.Contains(r.excludeCodes, resp.StatusCode)
+		return resp.StatusCode >= 400 && !slices.Contains(r.excludeCodes, resp.StatusCode)
 	}
 
 	return resp.StatusCode >= 500
@@ -213,7 +223,7 @@ func (r *RetryMiddleware) shouldRetry(resp *http.Response) bool {
 // RetryOption represents option type for retry middleware
 type RetryOption func(r *RetryMiddleware)
 
-// RetryMaxDelay sets maximum delay between retries
+// RetryMaxDelay sets maximum delay between retries before jitter, which can shorten or extend it
 func RetryMaxDelay(d time.Duration) RetryOption {
 	return func(r *RetryMiddleware) {
 		r.maxDelay = d
@@ -241,7 +251,7 @@ func RetryOnCodes(codes ...int) RetryOption {
 	}
 }
 
-// RetryExcludeCodes sets status codes that should not trigger a retry
+// RetryExcludeCodes sets status codes that should not trigger a retry, all other codes from 400 up do
 func RetryExcludeCodes(codes ...int) RetryOption {
 	return func(r *RetryMiddleware) {
 		r.excludeCodes = codes

@@ -15,9 +15,14 @@ func CircuitBreaker(svc CircuitBreakerSvc) RoundTripperHandler {
 				return next.RoundTrip(req)
 			}
 
+			sent := false
 			resp, e := svc.Execute(func() (any, error) {
+				sent = true
 				return next.RoundTrip(req)
 			})
+			if !sent && req.Body != nil {
+				_ = req.Body.Close() // a round tripper must close the body even if the request is not sent
+			}
 			if e != nil {
 				return nil, fmt.Errorf("circuit breaker: %w", e)
 			}

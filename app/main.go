@@ -332,9 +332,11 @@ func redactedOpts() string {
 
 // makeOpenAIHttpClient creates http client with retry middleware
 func makeOpenAIHttpClient() *http.Client {
-	rpt := repeater.NewDefault(10, time.Second*5)
+	// limit retries because the Telegram listener waits for the answer before handling the next update
+	rpt := middleware.Repeater(repeater.NewDefault(2, time.Second*5), http.StatusTooManyRequests,
+		http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout)
 	lg := logger.New(lgr.Std)
-	return requester.New(http.Client{Timeout: opts.OpenAI.Timeout}).With(middleware.Repeater(rpt), lg.Middleware).Client()
+	return requester.New(http.Client{Timeout: opts.OpenAI.Timeout}).With(rpt, lg.Middleware).Client()
 }
 
 func setupLog(dbg bool) {

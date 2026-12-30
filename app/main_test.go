@@ -2,11 +2,17 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"log"
+	"net/http"
 	"os"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/go-pkgz/requester/middleware"
 	"github.com/jessevdk/go-flags"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -130,6 +136,69 @@ func TestJevFlags(t *testing.T) {
 				assert.Equal(t, "jev-test", parsed.Jev.Model)
 				assert.Equal(t, 750*time.Millisecond, parsed.Jev.Timeout)
 			}
+		})
+	}
+}
+
+func TestMakeOpenAIHttpClient_Retries(t *testing.T) {
+	tests := []struct {
+		name         string
+		statuses     []int
+		wantStatus   int
+		wantRequests int
+		wantTime     time.Duration
+	}{
+		{"success", []int{200}, 200, 1, 0},
+		{"single 503", []int{503, 200}, 200, 2, 5 * time.Second},
+		{"single 429", []int{429, 200}, 200, 2, 5 * time.Second},
+		{"single dropped connection", []int{0, 200}, 200, 2, 5 * time.Second},
+		{"lasting 500", []int{500}, 0, 2, 10 * time.Second},
+		{"lasting 502", []int{502}, 0, 2, 10 * time.Second},
+		{"lasting 503", []int{503}, 0, 2, 10 * time.Second},
+		{"lasting 504", []int{504}, 0, 2, 10 * time.Second},
+		{"bad request", []int{400}, 400, 1, 0},
+		{"unauthorized", []int{401}, 401, 1, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prevOpts, prevTransport := opts, http.DefaultTransport
+			t.Cleanup(func() { opts, http.DefaultTransport = prevOpts, prevTransport })
+			opts.OpenAI.Timeout = 2 * time.Minute
+
+			synctest.Test(t, func(t *testing.T) {
+				var bodies []string
+				http.DefaultTransport = middleware.RoundTripperFunc(func(r *http.Request) (*http.Response, error) {
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						return nil, err
+					}
+					bodies = append(bodies, string(body))
+					status := tt.statuses[min(len(bodies), len(tt.statuses))-1]
+					if status == 0 {
+						return nil, errors.New("connection reset")
+					}
+					return &http.Response{StatusCode: status, Status: http.StatusText(status), Request: r,
+						Body: io.NopCloser(strings.NewReader("response"))}, nil
+				})
+
+				st := time.Now()
+				resp, err := makeOpenAIHttpClient().Post("https://api.example.com", "application/json", strings.NewReader("question"))
+				if tt.wantStatus == 0 {
+					require.Error(t, err)
+				} else {
+					require.NoError(t, err)
+					defer resp.Body.Close()
+					assert.Equal(t, tt.wantStatus, resp.StatusCode)
+					body, err := io.ReadAll(resp.Body)
+					require.NoError(t, err)
+					assert.Equal(t, "response", string(body))
+				}
+				assert.Equal(t, tt.wantTime, time.Since(st))
+				require.Len(t, bodies, tt.wantRequests)
+				for _, body := range bodies {
+					assert.Equal(t, "question", body)
+				}
+			})
 		})
 	}
 }

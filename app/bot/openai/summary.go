@@ -70,8 +70,7 @@ func NewSummarizer(openAISummary openAISummary, remark remarkCommentsGetter, uKe
 	}
 }
 
-// GetSummariesByMessage returns summary for the link in the message
-// If this is a remark link, then it returns summaries for all comments
+// GetSummariesByMessage returns one article summary or summaries for the top Remark comments
 func (s Summarizer) GetSummariesByMessage(message string) (messages []string, err error) {
 	link, err := getLink(message)
 	if err != nil {
@@ -118,7 +117,9 @@ func matchRemarkLink(remarkLink string) error {
 	return fmt.Errorf("radio-t link doesn't fit to format: %s", remarkLink) // ignore radio-t.com links
 }
 
-// GetSummariesByRemarkLink returns summaries for all comments by the remark link
+const maxRemarkSummaries = 5
+
+// GetSummariesByRemarkLink returns summaries for the top comments by the remark link, up to maxRemarkSummaries
 func (s Summarizer) GetSummariesByRemarkLink(remarkLink string) (messages []string, err error) {
 	comments, links, err := s.remark.GetTopComments(remarkLink)
 	if err != nil {
@@ -132,12 +133,14 @@ func (s Summarizer) GetSummariesByRemarkLink(remarkLink string) (messages []stri
 		f()
 	}
 
+	total := len(comments)
+	comments = comments[:min(total, maxRemarkSummaries)]
 	messages = make([]string, len(comments))
 	swg := syncs.NewSizedGroup(s.threads)
 	for i, c := range comments {
 		taskNum := i
 		withLock(func() {
-			messages[taskNum] += fmt.Sprintf("[%d/%d] %s", i+1, len(comments), c)
+			messages[taskNum] += fmt.Sprintf("[%d/%d] %s", i+1, total, c)
 		})
 
 		link := links[taskNum]

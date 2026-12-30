@@ -101,9 +101,6 @@ func (l Rtjc) sendSummary(ctx context.Context, msg string) {
 		log.Printf("[WARN] can't get summary, %v", err)
 		return
 	}
-	if len(summaryMsgs) > 5 {
-		summaryMsgs = summaryMsgs[:5]
-	}
 
 	// by default, rate limit to 15 messages per 2 minutes (1 per 8 sec)
 	// telegram asks 30 sec of waiting after sending 20 messages

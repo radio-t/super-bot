@@ -33,7 +33,7 @@ require (
 	github.com/gorilla/websocket v1.5.3 // indirect
 	github.com/hashicorp/golang-lru/v2 v2.0.7 // indirect
 	github.com/microcosm-cc/bluemonday v1.0.27 // indirect
-	github.com/redis/go-redis/v9 v9.23.0 // indirect
+	github.com/redis/go-redis/v9 v9.23.0 // indirect; held back, v9.24.1 adds 10 MB to the binary
 	github.com/samber/lo v1.53.0 // indirect
 	github.com/slack-go/slack v0.36.0 // indirect
 	github.com/stretchr/objx v0.9.0 // indirect

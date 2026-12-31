@@ -48,6 +48,35 @@ func TestUKeeperClient_Get(t *testing.T) {
 	}
 }
 
+func TestUKeeperClient_GetEscapesLink(t *testing.T) {
+	tbl := []struct {
+		name string
+		link string
+	}{
+		{"several query parameters", "https://example.com/read?a=1&b=2"},
+		{"plus in path", "https://example.com/CAHk-=wi4zC+Ze8e@mail.gmail.com/"},
+		{"escaped characters", "https://example.com/a%2Fb?q=100%25"},
+		{"semicolon", "https://example.com/read?q=x;y"},
+		{"fragment", "https://example.com/read#part"},
+	}
+
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "token123", r.URL.Query().Get("token"))
+				assert.Equal(t, tt.link, r.URL.Query().Get("url"))
+				_, err := w.Write([]byte(`{"Content": "some Content", "Title": "some Title", "Type": "text/html"}`))
+				assert.NoError(t, err)
+			}))
+			defer ts.Close()
+
+			uk := UKeeperClient{API: ts.URL, Token: "token123", Client: ts.Client()}
+			_, _, err := uk.Get(tt.link)
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestUKeeperClient_GetTransportErrorHidesToken(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	ts.Close()

@@ -42,6 +42,7 @@ func TestRemarkComment_GetLink(t *testing.T) {
 	}{
 		{"Good link", `We have a <a href="https://podcast.umputun.com">link</a>`, "https://podcast.umputun.com"},
 		{"Good link after image", `We have <img src="https://image.com/img.jpeg"> a link <a href="https://podcast.umputun.com">link</a>`, "https://podcast.umputun.com"},
+		{"Link with escaped ampersand", `We have a <a href="https://example.com/read?a=1&amp;b=2">link</a>`, "https://example.com/read?a=1&b=2"},
 		{"Bad link", `We have a <a href="https://podcast.umputun.com</a>`, ""},
 		{"No link", `Just text`, ""},
 		{"Radio-t.com link", `We have a link <a href="https://radio-t.com/p/hello">link</a>`, ""},

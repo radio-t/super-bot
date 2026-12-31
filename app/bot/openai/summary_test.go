@@ -619,3 +619,46 @@ func TestSummarizer_Summary_NoTitle(t *testing.T) {
 	require.Len(t, os.SummaryCalls(), 1)
 	assert.Equal(t, " - Content CBA", os.SummaryCalls()[0].Text)
 }
+
+func TestSummarizer_Summary_NoContent(t *testing.T) {
+	for name, blank := range map[string]string{"empty": "", "whitespace only": " \n\t\u00a0"} {
+		t.Run(name, func(t *testing.T) {
+			content := blank
+			uc := &mocks.UKeeperClient{GetFunc: func(string) (string, string, error) { return "Title ABC", content, nil }}
+			os := &mocks.OpenAISummary{SummaryFunc: func(string) (string, error) { return "Summary ABC", nil }}
+			o := lcw.NewOpts[summaryItem]()
+			cache, err := lcw.NewExpirableCache(o.MaxKeys(10), o.TTL(time.Hour))
+			require.NoError(t, err)
+			s := Summarizer{openAISummary: os, uKeeper: uc, cache: cache}
+
+			messages, err := s.GetSummariesByMessage("⚠ topic https://example.com/post")
+			require.ErrorContains(t, err, "no text content for https://example.com/post")
+			assert.Equal(t, []string{"https://example.com/post"}, messages)
+			assert.Empty(t, os.SummaryCalls())
+
+			content = "Content CBA"
+			messages, err = s.GetSummariesByMessage("⚠ topic https://example.com/post")
+			require.NoError(t, err, "the error must not be cached")
+			assert.Equal(t, []string{"<b>Title ABC</b>\n\nSummary ABC"}, messages)
+			assert.Len(t, uc.GetCalls(), 2)
+			assert.Len(t, os.SummaryCalls(), 1)
+		})
+	}
+}
+
+func TestSummarizer_GetSummariesByRemarkLink_NoContent(t *testing.T) {
+	uk := &mocks.UKeeperClient{GetFunc: func(string) (string, string, error) { return "Title ABC", "", nil }}
+	rc := &mocks.RemarkClient{GetTopCommentsFunc: func(string) (comments, links []string, err error) {
+		return []string{"comment"}, []string{"https://example.com/post"}, nil
+	}}
+	os := &mocks.OpenAISummary{SummaryFunc: func(string) (string, error) { return "Summary ABC", nil }}
+	o := lcw.NewOpts[summaryItem]()
+	cache, err := lcw.NewExpirableCache(o.MaxKeys(10), o.TTL(time.Hour))
+	require.NoError(t, err)
+	s := Summarizer{openAISummary: os, remark: rc, uKeeper: uk, cache: cache, threads: 1}
+
+	summaries, err := s.GetSummariesByRemarkLink("https://radio-t.com/p/2023/04/04/prep-853/")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"[1/1] comment\n\nError: can't get summary"}, summaries)
+	assert.Empty(t, os.SummaryCalls())
+}

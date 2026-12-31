@@ -19,7 +19,7 @@ type UKeeperClient struct {
 // Get gets title and content for the link with uKeeper API.
 // Important: this method returns error if content type is not text/*
 func (u UKeeperClient) Get(link string) (title, content string, err error) {
-	rl := fmt.Sprintf("%s?token=%s&url=%s", u.API, u.Token, link)
+	rl := u.API + "?" + url.Values{"token": {u.Token}, "url": {link}}.Encode()
 	resp, err := u.Client.Get(rl)
 	if err != nil {
 		// url.Error carries the request url with the token, keep only the cause

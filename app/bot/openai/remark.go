@@ -3,6 +3,7 @@ package openai
 import (
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
 	"regexp"
 	"sort"
@@ -45,7 +46,7 @@ func (c remarkComment) getLink() string {
 		return ""
 	}
 
-	link := parts[1]
+	link := html.UnescapeString(parts[1])
 	if link == "" || strings.Contains(link, "radio-t.com") {
 		return ""
 	}

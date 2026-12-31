@@ -196,6 +196,9 @@ func (s Summarizer) summaryInternal(link string) (item summaryItem, err error) {
 	if err != nil {
 		return summaryItem{}, fmt.Errorf("can't get content for %s: %w", link, err)
 	}
+	if strings.TrimSpace(content) == "" {
+		return summaryItem{}, fmt.Errorf("no text content for %s", link)
+	}
 
 	res, err := s.openAISummary.Summary(title + " - " + content)
 	if err != nil {

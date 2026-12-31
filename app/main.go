@@ -237,16 +237,10 @@ func main() {
 		API:    opts.RemarkAPI,
 	}
 
-	uKeeperClient := openai.UKeeperClient{
-		Client: httpClient,
-		API:    opts.UreadabilityAPI,
-		Token:  opts.UreadabilityToken,
-	}
-
 	summarizer := openai.NewSummarizer(
 		openAIBot,
 		remarkClient,
-		uKeeperClient,
+		makeUKeeperClient(),
 		opts.SummarizerThreadsNum,
 		opts.Dbg,
 	)
@@ -337,6 +331,16 @@ func makeOpenAIHttpClient() *http.Client {
 		http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout)
 	lg := logger.New(lgr.Std)
 	return requester.New(http.Client{Timeout: opts.OpenAI.Timeout}).With(rpt, lg.Middleware).Client()
+}
+
+// makeUKeeperClient creates uKeeper client with its own http timeout
+func makeUKeeperClient() openai.UKeeperClient {
+	return openai.UKeeperClient{
+		// 5 seconds is not enough for pages uKeeper has to render in a browser
+		Client: &http.Client{Timeout: time.Minute},
+		API:    opts.UreadabilityAPI,
+		Token:  opts.UreadabilityToken,
+	}
 }
 
 func setupLog(dbg bool) {

@@ -202,3 +202,48 @@ func TestMakeOpenAIHttpClient_Retries(t *testing.T) {
 		})
 	}
 }
+
+func TestMakeUKeeperClient_Timeout(t *testing.T) {
+	tests := []struct {
+		name     string
+		delay    time.Duration
+		wantErr  bool
+		wantTime time.Duration
+	}{
+		{"slow page", 50 * time.Second, false, 50 * time.Second},
+		{"stuck page", 5 * time.Minute, true, time.Minute},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prevOpts, prevTransport := opts, http.DefaultTransport
+			t.Cleanup(func() { opts, http.DefaultTransport = prevOpts, prevTransport })
+			opts.UreadabilityAPI = "https://ukeeper.example.com/api"
+			opts.UreadabilityToken = "fake-token"
+
+			synctest.Test(t, func(t *testing.T) {
+				http.DefaultTransport = middleware.RoundTripperFunc(func(r *http.Request) (*http.Response, error) {
+					assert.Equal(t, "ukeeper.example.com", r.URL.Host)
+					assert.Equal(t, "fake-token", r.URL.Query().Get("token"))
+					select {
+					case <-r.Context().Done():
+						return nil, r.Context().Err()
+					case <-time.After(tt.delay):
+					}
+					return &http.Response{StatusCode: http.StatusOK, Request: r,
+						Body: io.NopCloser(strings.NewReader(`{"title": "some title", "content": "some text", "type": "text/html"}`))}, nil
+				})
+
+				st := time.Now()
+				title, content, err := makeUKeeperClient().Get("https://example.com/article")
+				assert.Equal(t, tt.wantTime, time.Since(st))
+				if tt.wantErr {
+					require.Error(t, err)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, "some title", title)
+				assert.Equal(t, "some text", content)
+			})
+		})
+	}
+}

@@ -106,7 +106,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	setupLog(opts.Dbg)
+	setupLog(opts.Dbg, opts.Telegram.Token)
 	log.Printf("[INFO] super users: %v", opts.SuperUsers)
 	log.Printf("[DEBUG] opts: %s", redactedOpts())
 	if opts.ExportNum > 0 {
@@ -132,7 +132,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("[ERROR] can't make telegram bot, %v", err)
 	}
-	tbAPI.Debug = opts.Dbg
 
 	httpClient := &http.Client{Timeout: 5 * time.Second}
 	// 5 seconds is not enough for OpenAI requests
@@ -343,13 +342,15 @@ func makeUKeeperClient() openai.UKeeperClient {
 	}
 }
 
-func setupLog(dbg bool) {
-	logOpts := []lgr.Option{lgr.Msec, lgr.LevelBraces, lgr.StackTraceOnError}
+func setupLog(dbg bool, telegramToken string) {
+	// errors of telegram requests include the request URL with the token in it
+	secret := lgr.Secret(telegramToken)
+	logOpts := []lgr.Option{lgr.Msec, lgr.LevelBraces, lgr.StackTraceOnError, secret}
 	if dbg {
-		logOpts = []lgr.Option{lgr.Debug, lgr.CallerFile, lgr.CallerFunc, lgr.Msec, lgr.LevelBraces, lgr.StackTraceOnError}
+		logOpts = []lgr.Option{lgr.Debug, lgr.CallerFile, lgr.CallerFunc, lgr.Msec, lgr.LevelBraces, lgr.StackTraceOnError, secret}
 	}
 	lgr.SetupStdLogger(logOpts...)
-	if err := tbapi.SetLogger(lgr.ToStdLogger(lgr.Default(), "DEBUG")); err != nil {
+	if err := tbapi.SetLogger(log.New(log.Writer(), "DEBUG ", 0)); err != nil {
 		log.Printf("[WARN] failed to set telegram logger, %v", err)
 	}
 }

@@ -7,12 +7,14 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/go-pkgz/requester/middleware"
+	tbapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/jessevdk/go-flags"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -244,6 +246,70 @@ func TestMakeUKeeperClient_Timeout(t *testing.T) {
 				assert.Equal(t, "some title", title)
 				assert.Equal(t, "some text", content)
 			})
+		})
+	}
+}
+
+func TestSetupLog_TelegramErrors(t *testing.T) {
+	const token = "1234567:fake-telegram-token"
+	tests := []struct {
+		name            string
+		dbg             bool
+		wantLibraryLogs bool
+	}{
+		{"debug on", true, true},
+		{"debug off", false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prevStdout, prevWriter, prevFlags, prevPrefix := os.Stdout, log.Writer(), log.Flags(), log.Prefix()
+			t.Cleanup(func() {
+				os.Stdout = prevStdout
+				log.SetOutput(prevWriter)
+				log.SetFlags(prevFlags)
+				log.SetPrefix(prevPrefix)
+				require.NoError(t, tbapi.SetLogger(log.New(os.Stderr, "", log.LstdFlags)))
+			})
+			output, err := os.Create(filepath.Join(t.TempDir(), "stdout.log"))
+			require.NoError(t, err)
+			defer output.Close()
+			os.Stdout = output
+			setupLog(tt.dbg, token)
+
+			synctest.Test(t, func(t *testing.T) {
+				client := &http.Client{Transport: middleware.RoundTripperFunc(func(r *http.Request) (*http.Response, error) {
+					if strings.HasSuffix(r.URL.Path, "/getMe") {
+						return &http.Response{StatusCode: http.StatusOK, Request: r,
+							Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":{"id":1}}`))}, nil
+					}
+					return nil, errors.New("connection reset")
+				})}
+				tbAPI, err := tbapi.NewBotAPIWithClient(token, tbapi.APIEndpoint, client)
+				require.NoError(t, err)
+
+				updates := tbAPI.GetUpdatesChan(tbapi.NewUpdate(0))
+				synctest.Wait()
+				tbAPI.StopReceivingUpdates()
+				_, ok := <-updates
+				require.False(t, ok)
+
+				_, err = tbAPI.GetChat(tbapi.ChatInfoConfig{})
+				require.ErrorContains(t, err, token)
+				log.Printf("[WARN] failed to get chat, %v", err)
+			})
+
+			data, err := os.ReadFile(output.Name())
+			require.NoError(t, err)
+			logs := string(data)
+			assert.NotContains(t, logs, token)
+			assert.Contains(t, logs, `failed to get chat, Post "https://api.telegram.org/bot******/getChat": connection reset`)
+			if tt.wantLibraryLogs {
+				assert.Contains(t, logs, `Post "https://api.telegram.org/bot******/getUpdates": connection reset`)
+				assert.Contains(t, logs, "Failed to get updates, retrying in 3 seconds...")
+			} else {
+				assert.NotContains(t, logs, "getUpdates")
+				assert.NotContains(t, logs, "Failed to get updates")
+			}
 		})
 	}
 }
